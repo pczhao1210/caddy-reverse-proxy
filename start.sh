@@ -113,16 +113,34 @@ prepare_data_dir() {
 
 resolve_admin_token() {
   ADMIN_TOKEN=$(sed -n 's/^GATEWAY_ADMIN_TOKEN=//p' "$ENV_FILE" | tail -n 1)
+  case "$ADMIN_TOKEN" in
+    \"*\") ADMIN_TOKEN=${ADMIN_TOKEN#\"}; ADMIN_TOKEN=${ADMIN_TOKEN%\"} ;;
+    \'*\') ADMIN_TOKEN=${ADMIN_TOKEN#\'}; ADMIN_TOKEN=${ADMIN_TOKEN%\'} ;;
+  esac
   token_file="$DATA_DIR/platform/admin-token"
+  ADMIN_TOKEN_SOURCE=$ENV_FILE
   if [ -z "$ADMIN_TOKEN" ] || [ "$ADMIN_TOKEN" = "change-me" ]; then
     if [ -f "$token_file" ]; then
       ADMIN_TOKEN=$(sed -n '1p' "$token_file")
+      ADMIN_TOKEN_SOURCE=$token_file
     else
       ADMIN_TOKEN=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
       umask 077
       printf '%s\n' "$ADMIN_TOKEN" >"$token_file"
+      ADMIN_TOKEN_SOURCE=generated
     fi
   fi
+  printf '%s' "$ADMIN_TOKEN" | grep -Eqx '[A-Za-z0-9._~-]{32,512}' ||
+    fail "GATEWAY_ADMIN_TOKEN from $ADMIN_TOKEN_SOURCE must be 32-512 characters from A-Z a-z 0-9 . _ ~ -."
+  GATEWAY_ADMIN_TOKEN=$ADMIN_TOKEN
+  export GATEWAY_ADMIN_TOKEN
+}
+
+validate_wait_timeout() {
+  case "$WAIT_TIMEOUT" in
+    '' | *[!0-9]*) fail "WAIT_TIMEOUT must be a positive integer number of seconds." ;;
+  esac
+  [ "$WAIT_TIMEOUT" -gt 0 ] || fail "WAIT_TIMEOUT must be a positive integer number of seconds."
 }
 
 stop_container() {
@@ -229,7 +247,7 @@ remove_data_dir() {
   fi
   cleanup_image=$IMAGE
   if ! docker image inspect "$cleanup_image" >/dev/null 2>&1; then
-    cleanup_image=alpine:3.22
+    cleanup_image=alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
   fi
   docker run --rm \
     --network none \
@@ -262,6 +280,7 @@ case "$command_name" in
   start)
     require_docker
     [ -f "$ENV_FILE" ] || fail "Environment file not found: $ENV_FILE"
+    validate_wait_timeout
     ensure_image
     prepare_data_dir
     resolve_admin_token
@@ -274,7 +293,7 @@ case "$command_name" in
       --env-file "$ENV_FILE" \
       -e GATEWAY_PROFILE=vm \
       -e GATEWAY_DEPLOYMENT_MODE=container-socket \
-      -e GATEWAY_ADMIN_TOKEN="$ADMIN_TOKEN" \
+      -e GATEWAY_ADMIN_TOKEN \
       -e GATEWAY_DOCKER_ENABLED=true \
       -p "$HTTP_PORT:80" \
       -p "$HTTPS_PORT:443" \
@@ -289,8 +308,12 @@ case "$command_name" in
     connect_networks
     wait_for_readiness
     printf 'Gateway is ready at http://127.0.0.1:%s\n' "$MANAGEMENT_PORT"
-    printf 'Admin token: %s\n' "$ADMIN_TOKEN"
-    printf 'The token is stored in %s/platform/admin-token when generated automatically.\n' "$DATA_DIR"
+    if [ "$ADMIN_TOKEN_SOURCE" = generated ]; then
+      printf 'Generated admin token: %s\n' "$ADMIN_TOKEN"
+      printf 'The token is stored in %s/platform/admin-token.\n' "$DATA_DIR"
+    else
+      printf 'Admin token loaded from %s.\n' "$ADMIN_TOKEN_SOURCE"
+    fi
     ;;
   stop)
     require_docker

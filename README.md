@@ -5,14 +5,14 @@
 AI Docker Farm Edge Gateway is a self-hosted ingress platform for Docker and Azure workloads. It is designed as a single container image that can receive Internet traffic directly on ports 80 and 443, route requests through an embedded Caddy runtime, expose a management UI, and coordinate Docker discovery plus Azure DNS and network state.
 
 Published image: `docker.io/pczhao1210/caddy-reverse-proxy:latest`  
-Current digest: `sha256:0e75a5bbeccb3b9354516e757bb805803a501cf6cca03988028e03030aa94c52`
+Digest on 2026-12-03: `sha256:47e06850ff871b9af80cb6e031c9073c3f1535808e651097b01387a80858d892` (multi-platform index built from the [2026-10-30 baseline](docs/operations.md#dependency-upgrade-and-configuration-fixes-2026-10-30): Caddy v2.11.7, Alpine 3.24.3). Re-resolve with `docker buildx imagetools inspect` before pinning.
 
-The [2026-10-30 dependency and configuration fixes](docs/operations.md#dependency-upgrade-and-configuration-fixes-2026-10-30) are currently source/local-build changes, not a new publication of `latest`. They include [audited local JOSE v4 patches and evidence-bound scanning](docs/operations.md#local-jose-migration-and-evidence-bound-scanning); publishing now requires Trivy. The socket-proxy Compose profiles require the controlled companion build described there.
+The [2026-12-03 security hardening and dependency refresh](docs/operations.md#security-hardening-and-dependency-refresh-2026-12-03) is a source/local-build change that has not been published. It contains breaking changes (admin-token policy, Unix-socket Caddy Admin API, fail-closed exposure modes); read its migration notes before upgrading. Builds include [audited local JOSE v4 patches and evidence-bound scanning](docs/operations.md#local-jose-migration-and-evidence-bound-scanning); publishing requires Trivy. The socket-proxy Compose profiles require the controlled companion build described there.
 
 ## MVP scope
 
 - Single gateway container image.
-- Embedded Caddy runtime managed through a localhost-only admin endpoint.
+- Embedded Caddy runtime managed through a local `0600` Unix-socket admin endpoint.
 - Go control plane API with an embedded static management UI.
 - VM deployment with explicit routes and optional label-based discovery for co-located Docker workloads.
 - Interactive standalone Azure VM provisioning from Cloud Shell or a local Azure CLI environment.

@@ -21,7 +21,7 @@ Operators
 ## 运行时组件
 
 - Gateway 进程：启动 API 服务、协调循环和 Caddy 运行时。
-- Caddy 运行时：必需子进程，监听默认 80/443 入口及已配置的 Listener 端口，通过仅本地可访问的管理端点接收配置。启动失败或运行中异常退出会终止容器，由编排器重启。
+- Caddy 运行时：必需子进程，监听默认 80/443 入口及已配置的 Listener 端口，通过本地管理端点接收配置：默认是平台状态目录下权限为 `0600` 的 Unix socket，并关闭 Caddy 配置 autosave。启动失败或运行中异常退出会终止容器，由编排器重启。
 - 路由来源：持久化 Listener、Backend Pool 和 Routing Rule，以及同机部署时可选的 Docker 发现。
 - Reconciler：串行执行渲染、Caddy 加载及应用版本确认。启动和后台使用 applied 资源，手动 Apply 捕获 desired 资源；健康探测与单独串行的 Azure 操作在提交锁外执行，以取消和代次校验保护状态发布。
 - 请求安全基线：在每条代理规则前生成 Caddy 原生匹配器和处理器，执行请求体上限、方法/路径拒绝以及直连客户端 IP/CIDR 策略。

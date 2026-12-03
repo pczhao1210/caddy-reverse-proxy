@@ -120,7 +120,7 @@ func TestCertificateUsageUsesRuntimeNotSavedPolicy(t *testing.T) {
 			inspector.snapshot.Certificates[0].CanArchive = false
 		}
 		response := httptest.NewRecorder()
-		server.Handler().ServeHTTP(response, authenticatedRequest(http.MethodGet, "/api/certificate", "", "old-token"))
+		server.Handler().ServeHTTP(response, authenticatedRequest(http.MethodGet, "/api/certificate", "", "old-token-0123456789abcdefghijklmnopqr"))
 		var payload struct{ Runtime certificate.Snapshot }
 		if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
 			t.Fatal(err)
@@ -145,7 +145,7 @@ func TestCertificateArchiveAPIGuards(t *testing.T) {
 			reconciler := &testCertificateReconciler{runtimeConfig: []byte(`{}`)}
 			server := NewServer(Options{Config: settingsTestConfig(), CertificateInspector: inspector, Reconciler: reconciler})
 			body := `{"id":"` + strings.Repeat("a", 64) + `","fingerprintSha256":"` + strings.Repeat("b", 64) + `","confirm":true}`
-			token := "old-token"
+			token := "old-token-0123456789abcdefghijklmnopqr"
 			want := http.StatusOK
 			switch mode {
 			case "unauthorized":
@@ -288,7 +288,7 @@ func TestConfigurationBundleExportUsesDatedFilenameAndExcludesSecrets(t *testing
 		SettingsStore: &testSettingsStore{settings: settings, found: true},
 	}).Handler()
 	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, authenticatedRequest(http.MethodGet, "/api/settings/configuration", "", "old-token"))
+	handler.ServeHTTP(response, authenticatedRequest(http.MethodGet, "/api/settings/configuration", "", "old-token-0123456789abcdefghijklmnopqr"))
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET configuration bundle status = %d, body = %s", response.Code, response.Body.String())
 	}
@@ -346,7 +346,7 @@ func TestConfigurationBundleImportPersistsOnlyAfterManualApply(t *testing.T) {
 		t.Fatalf("ExportConfigurationBundle() error = %v", err)
 	}
 	request := httptest.NewRequest(http.MethodPost, "/api/settings/configuration", bytes.NewReader(data))
-	request.Header.Set("Authorization", "Bearer old-token")
+	request.Header.Set("Authorization", "Bearer old-token-0123456789abcdefghijklmnopqr")
 	request.Header.Set("Content-Type", "application/zip")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
@@ -370,13 +370,13 @@ func TestConfigurationBundleImportPersistsOnlyAfterManualApply(t *testing.T) {
 		t.Fatalf("configuration stores changed before Apply")
 	}
 	statusResponse := httptest.NewRecorder()
-	handler.ServeHTTP(statusResponse, authenticatedRequest(http.MethodGet, "/api/status", "", "old-token"))
+	handler.ServeHTTP(statusResponse, authenticatedRequest(http.MethodGet, "/api/status", "", "old-token-0123456789abcdefghijklmnopqr"))
 	if !strings.Contains(statusResponse.Body.String(), `"configurationImportPending":true`) || !strings.Contains(statusResponse.Body.String(), `"imported.example.com"`) {
 		t.Fatalf("staged status = %s", statusResponse.Body.String())
 	}
 
 	applyResponse := httptest.NewRecorder()
-	handler.ServeHTTP(applyResponse, authenticatedRequest(http.MethodPost, "/api/reconcile", "", "old-token"))
+	handler.ServeHTTP(applyResponse, authenticatedRequest(http.MethodPost, "/api/reconcile", "", "old-token-0123456789abcdefghijklmnopqr"))
 	if applyResponse.Code != http.StatusOK || strings.Contains(applyResponse.Body.String(), `"error":`) {
 		t.Fatalf("POST reconcile status = %d, body = %s", applyResponse.Code, applyResponse.Body.String())
 	}
@@ -390,7 +390,7 @@ func TestConfigurationBundleImportPersistsOnlyAfterManualApply(t *testing.T) {
 	if got := afterApply.List(); len(got) != 1 || got[0].Host != "imported.example.com" {
 		t.Fatalf("routes persisted after Apply = %#v", got)
 	}
-	if settingsStore.settings.Security.MaxRequestBodyBytes != importedSettings.Security.MaxRequestBodyBytes || settingsStore.settings.Auth.AdminToken != "old-token" {
+	if settingsStore.settings.Security.MaxRequestBodyBytes != importedSettings.Security.MaxRequestBodyBytes || settingsStore.settings.Auth.AdminToken != "old-token-0123456789abcdefghijklmnopqr" {
 		t.Fatalf("persisted settings = %#v", settingsStore.settings)
 	}
 	if certificateStore.certificate.Email != importedCertificate.Email || certificateStore.certificate.DNSChallenge.Azure.ClientSecret != "target-certificate-secret" {
@@ -430,7 +430,7 @@ func TestConfigurationBundleApplyPersistenceFailureKeepsDraftAndRollsBack(t *tes
 		PreviousCertificatePolicy: config.Gateway.Certificate,
 	})
 	response := httptest.NewRecorder()
-	server.Handler().ServeHTTP(response, authenticatedRequest(http.MethodPost, "/api/reconcile", "", "old-token"))
+	server.Handler().ServeHTTP(response, authenticatedRequest(http.MethodPost, "/api/reconcile", "", "old-token-0123456789abcdefghijklmnopqr"))
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "persist imported configuration") {
 		t.Fatalf("POST reconcile status = %d, body = %s", response.Code, response.Body.String())
 	}
@@ -555,7 +555,7 @@ func TestSecuritySettingsPersistAndUpdateRuntimeConfig(t *testing.T) {
 	reconciler := &testCertificateReconciler{routingPending: true}
 	handler := NewServer(Options{Config: config, Reconciler: reconciler, SettingsStore: settingsStore}).Handler()
 	body := `{"security":{"enabled":true,"maxRequestBodyBytes":2097152,"deniedMethods":["TRACE"],"deniedPathPrefixes":["/.git"],"allowedCidrs":[],"blockedCidrs":["203.0.113.0/24"]},"internalSourceRanges":["10.0.0.0/8"],"protectedRoutes":{"allowBearerToken":true,"allowAdminTokenHeader":false}}`
-	request := authenticatedRequest(http.MethodPut, "/api/settings/security", body, "old-token")
+	request := authenticatedRequest(http.MethodPut, "/api/settings/security", body, "old-token-0123456789abcdefghijklmnopqr")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusOK {
@@ -578,7 +578,7 @@ func TestSecuritySettingsRejectNoProtectedTokenPolicy(t *testing.T) {
 	handler := NewServer(Options{Config: config, Reconciler: &testCertificateReconciler{}, SettingsStore: settingsStore}).Handler()
 	body := `{"security":{"enabled":true},"internalSourceRanges":["10.0.0.0/8"],"protectedRoutes":{"allowBearerToken":false,"allowAdminTokenHeader":false}}`
 	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, authenticatedRequest(http.MethodPut, "/api/settings/security", body, "old-token"))
+	handler.ServeHTTP(response, authenticatedRequest(http.MethodPut, "/api/settings/security", body, "old-token-0123456789abcdefghijklmnopqr"))
 	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "at least one token header policy") {
 		t.Fatalf("PUT /api/settings/security status = %d, body = %s", response.Code, response.Body.String())
 	}
@@ -621,16 +621,16 @@ func TestSystemSettingsRotateTokenAndStageDeploymentMode(t *testing.T) {
 	settingsStore := &testSettingsStore{settings: appconfig.SettingsFromConfig(config), found: true}
 	reconciler := &testCertificateReconciler{}
 	handler := NewServer(Options{Config: config, Reconciler: reconciler, SettingsStore: settingsStore}).Handler()
-	body := `{"deploymentMode":"azure-vm","adminToken":"new-token","azure":{"enabled":false,"manageDNS":false,"manageNSG":false}}`
+	body := `{"deploymentMode":"azure-vm","adminToken":"new-token-0123456789abcdefghijklmnopqr","azure":{"enabled":false,"manageDNS":false,"manageNSG":false}}`
 	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, authenticatedRequest(http.MethodPut, "/api/settings/system", body, "old-token"))
+	handler.ServeHTTP(response, authenticatedRequest(http.MethodPut, "/api/settings/system", body, "old-token-0123456789abcdefghijklmnopqr"))
 	if response.Code != http.StatusOK {
 		t.Fatalf("PUT /api/settings/system status = %d, body = %s", response.Code, response.Body.String())
 	}
 	if !strings.Contains(response.Body.String(), `"restartRequired":true`) {
 		t.Fatalf("response does not require restart: %s", response.Body.String())
 	}
-	if settingsStore.settings.DeploymentMode != model.ModeAzureVM || settingsStore.settings.Auth.AdminToken != "new-token" {
+	if settingsStore.settings.DeploymentMode != model.ModeAzureVM || settingsStore.settings.Auth.AdminToken != "new-token-0123456789abcdefghijklmnopqr" {
 		t.Fatalf("saved settings = %#v", settingsStore.settings)
 	}
 	if settingsStore.settings.DockerEnabled == nil || *settingsStore.settings.DockerEnabled {
@@ -638,16 +638,16 @@ func TestSystemSettingsRotateTokenAndStageDeploymentMode(t *testing.T) {
 	}
 
 	oldTokenResponse := httptest.NewRecorder()
-	handler.ServeHTTP(oldTokenResponse, authenticatedRequest(http.MethodGet, "/api/settings", "", "old-token"))
+	handler.ServeHTTP(oldTokenResponse, authenticatedRequest(http.MethodGet, "/api/settings", "", "old-token-0123456789abcdefghijklmnopqr"))
 	if oldTokenResponse.Code != http.StatusUnauthorized {
 		t.Fatalf("old token status = %d, want 401", oldTokenResponse.Code)
 	}
 	newTokenResponse := httptest.NewRecorder()
-	handler.ServeHTTP(newTokenResponse, authenticatedRequest(http.MethodGet, "/api/settings", "", "new-token"))
+	handler.ServeHTTP(newTokenResponse, authenticatedRequest(http.MethodGet, "/api/settings", "", "new-token-0123456789abcdefghijklmnopqr"))
 	if newTokenResponse.Code != http.StatusOK {
 		t.Fatalf("new token status = %d, body = %s", newTokenResponse.Code, newTokenResponse.Body.String())
 	}
-	if strings.Contains(newTokenResponse.Body.String(), "new-token") {
+	if strings.Contains(newTokenResponse.Body.String(), "new-token-0123456789abcdefghijklmnopqr") {
 		t.Fatalf("settings response exposed admin token: %s", newTokenResponse.Body.String())
 	}
 }
@@ -664,7 +664,7 @@ func settingsTestConfig() model.AppConfig {
 		},
 		Auth: model.AuthConfig{
 			Required:   true,
-			AdminToken: "old-token",
+			AdminToken: "old-token-0123456789abcdefghijklmnopqr",
 			ProtectedRoutes: model.ProtectedRouteConfig{
 				AllowBearerToken:      true,
 				AllowAdminTokenHeader: true,
@@ -784,7 +784,7 @@ func TestLiveSettingsCommitPreservesRuntimePersistenceAndDrafts(t *testing.T) {
 				path, body := "/api/settings/security", `{"security":{"enabled":true,"maxRequestBodyBytes":2097152},"internalSourceRanges":["10.0.0.0/8"],"protectedRoutes":{"allowBearerToken":true,"allowAdminTokenHeader":true}}`
 				switch kind {
 				case "token":
-					path, body = "/api/settings/system", `{"deploymentMode":"azure-vm","adminToken":"replacement-token","azure":{"enabled":false,"manageDNS":false,"manageNSG":false}}`
+					path, body = "/api/settings/system", `{"deploymentMode":"azure-vm","adminToken":"replacement-token-0123456789abcdefghijklmnop","azure":{"enabled":false,"manageDNS":false,"manageNSG":false}}`
 				case "certificate":
 					path, body = "/api/certificate", `{"issuer":"letsencrypt","email":"updated@example.test"}`
 				}
@@ -829,7 +829,7 @@ func TestLiveSettingsCommitPreservesRuntimePersistenceAndDrafts(t *testing.T) {
 							t.Fatal("security update was not committed consistently")
 						}
 					case "token":
-						if active.Auth.AdminToken != "replacement-token" || savedSettings.Auth.AdminToken != "replacement-token" || !bytes.Contains(loader.active, []byte("replacement-token")) {
+						if active.Auth.AdminToken != "replacement-token-0123456789abcdefghijklmnop" || savedSettings.Auth.AdminToken != "replacement-token-0123456789abcdefghijklmnop" || !bytes.Contains(loader.active, []byte("replacement-token-0123456789abcdefghijklmnop")) {
 							t.Fatal("token update was not committed consistently")
 						}
 						if active.DeploymentMode != cfg.DeploymentMode || savedSettings.DeploymentMode != model.ModeAzureVM {
@@ -1004,6 +1004,27 @@ func TestContainersEndpointExcludesGatewayContainer(t *testing.T) {
 	}
 }
 
+func TestContainersEndpointKeepsRouteWarningsPerContainer(t *testing.T) {
+	discoverer := &testDiscoverer{containers: []model.ContainerService{
+		{ID: "broken-id", Name: "broken", RouteWarning: "automatic route skipped: invalid labels", Networks: []string{"proxy"}},
+		{ID: "healthy-id", Name: "healthy", Networks: []string{"proxy"}, Ports: []model.ContainerPort{{PrivatePort: 8080, Type: "tcp"}}},
+	}}
+	request := httptest.NewRequest(http.MethodGet, "/api/discovery/containers", nil)
+	response := httptest.NewRecorder()
+	NewServer(Options{Discoverer: discoverer}).Handler().ServeHTTP(response, request)
+
+	var body struct {
+		Warning    string                   `json:"warning"`
+		Containers []model.ContainerService `json:"containers"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if response.Code != http.StatusOK || body.Warning != "" || len(body.Containers) != 2 || body.Containers[0].RouteWarning == "" {
+		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
+	}
+}
+
 func TestBindEndpointRejectsGatewayContainer(t *testing.T) {
 	hostname, err := os.Hostname()
 	if err != nil {
@@ -1020,6 +1041,21 @@ func TestBindEndpointRejectsGatewayContainer(t *testing.T) {
 
 	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "gateway container cannot be bound") {
 		t.Fatalf("POST /api/discovery/bind status = %d, body = %s", response.Code, response.Body.String())
+	}
+}
+
+func TestBindEndpointRejectsUnknownExposure(t *testing.T) {
+	discoverer := &testDiscoverer{containers: []model.ContainerService{{
+		ID: "workload-id", Name: "workload", Networks: []string{"proxy"}, Ports: []model.ContainerPort{{PrivatePort: 8080, Type: "tcp"}},
+	}}}
+	store := routes.NewStore("")
+	handler := NewServer(Options{Discoverer: discoverer, Store: store}).Handler()
+	request := httptest.NewRequest(http.MethodPost, "/api/discovery/bind", strings.NewReader(`{"containerId":"workload-id","port":8080,"host":"app.example.com","exposure":"privte"}`))
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+
+	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "exposure") || len(store.List()) != 0 {
+		t.Fatalf("POST /api/discovery/bind status = %d, body = %s, routes = %#v", response.Code, response.Body.String(), store.List())
 	}
 }
 
@@ -1138,5 +1174,82 @@ func TestCertificateAzureDefaultsDoNotOverrideDedicatedValues(t *testing.T) {
 	got := certificateWithAzureDefaults(cert, azure)
 	if got.DNSChallenge.Azure.SubscriptionID != "certificate-subscription" || got.DNSChallenge.Azure.ResourceGroup != "certificate-rg" || got.DNSChallenge.Azure.Authentication != "appregistration" {
 		t.Fatalf("certificate defaults overwrote dedicated values: %#v", got.DNSChallenge.Azure)
+	}
+}
+
+func TestUnauthenticatedMutationDoesNotWaitForMutationLock(t *testing.T) {
+	server := NewServer(Options{Config: settingsTestConfig(), Store: routes.NewStore("")})
+	handler := server.Handler()
+	server.mutationMu.Lock()
+	defer server.mutationMu.Unlock()
+
+	done := make(chan int, 1)
+	go func() {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/routes", strings.NewReader(`{}`)))
+		done <- response.Code
+	}()
+	select {
+	case code := <-done:
+		if code != http.StatusUnauthorized {
+			t.Fatalf("unauthenticated POST status = %d, want 401", code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("unauthenticated POST waited for the mutation lock")
+	}
+}
+
+func TestJSONMutationRejectsOversizedBody(t *testing.T) {
+	cfg := settingsTestConfig()
+	handler := NewServer(Options{Config: cfg, Store: routes.NewStore("")}).Handler()
+	body := `{"host":"large.example.com","name":"` + strings.Repeat("a", maxJSONRequestBytes) + `"}`
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, authenticatedRequest(http.MethodPost, "/api/routes", body, cfg.Auth.AdminToken))
+	if response.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized POST status = %d, body = %s", response.Code, response.Body.String())
+	}
+}
+
+func TestResponsesIncludeSecurityHeaders(t *testing.T) {
+	cfg := settingsTestConfig()
+	handler := NewServer(Options{Config: cfg, Store: routes.NewStore("")}).Handler()
+	for _, request := range []*http.Request{
+		httptest.NewRequest(http.MethodGet, "/", nil),
+		httptest.NewRequest(http.MethodGet, "/api/routes", nil),
+		authenticatedRequest(http.MethodGet, "/api/routes", "", cfg.Auth.AdminToken),
+	} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		header := response.Header()
+		if header.Get("X-Content-Type-Options") != "nosniff" || header.Get("X-Frame-Options") != "DENY" || header.Get("Referrer-Policy") != "no-referrer" || !strings.Contains(header.Get("Content-Security-Policy"), "frame-ancestors 'none'") {
+			t.Fatalf("%s %s status %d missing security headers: %#v", request.Method, request.URL.Path, response.Code, header)
+		}
+		if strings.HasPrefix(request.URL.Path, "/api/") && header.Get("Cache-Control") != "no-store" {
+			t.Fatalf("%s %s Cache-Control = %q, want no-store", request.Method, request.URL.Path, header.Get("Cache-Control"))
+		}
+	}
+}
+
+func TestFindContainerRequiresExactOrUnambiguousLongPrefix(t *testing.T) {
+	containers := []model.ContainerService{
+		{ID: "0123456789abcdef0000", Name: "first"},
+		{ID: "0123456789abcdef1111", Name: "second"},
+		{ID: "fedcba9876543210ffff", Name: "third"},
+	}
+	for _, test := range []struct {
+		id   string
+		want string
+	}{
+		{id: "", want: ""},
+		{id: "fed", want: ""},
+		{id: "0123456789abcdef", want: ""},
+		{id: "fedcba987654", want: "third"},
+		{id: "0123456789abcdef1111", want: "second"},
+		{id: "first", want: "first"},
+	} {
+		container, ok := findContainer(containers, test.id)
+		if ok != (test.want != "") || container.Name != test.want {
+			t.Fatalf("findContainer(%q) = %q, %t; want %q", test.id, container.Name, ok, test.want)
+		}
 	}
 }

@@ -8,7 +8,7 @@
     <script src="/app.js" defer></script>
     <script src="/vendor/alpine.min.js" defer></script>
   </head>
-  <body x-data="gatewayApp" x-init="init()" x-cloak>
+  <body x-data="gatewayApp" x-cloak>
     <div class="shell">
       <aside class="sidebar">
         <div class="brand">
@@ -148,9 +148,9 @@
             <div class="panel-header"><h2 x-text="t('sections.dockerDiscovery')"></h2></div>
             <dl class="details compact"><template x-for="detail in dockerDetails()" :key="detail.label"><div class="detail-row"><dt x-text="detail.label"></dt><dd x-text="detail.value"></dd></div></template></dl>
             <div class="table-wrap"><table><thead><tr><th x-text="t('tables.container')"></th><th x-text="t('tables.image')"></th><th x-text="t('tables.status')"></th><th x-text="t('tables.ports')"></th><th x-text="t('tables.bind')"></th></tr></thead><tbody>
-              <tr class="table-message" x-show="discoveryWarning"><td colspan="5" x-text="translateBackendText(discoveryWarning)"></td></tr>
+              <tr class="table-message discovery-warning" x-show="discoveryWarning"><td colspan="5" class="warn-text" x-text="translateBackendText(discoveryWarning)"></td></tr>
               <template x-for="container in containers" :key="container.id">
-                <tr x-show="!discoveryWarning"><td :data-label="t('tables.container')" x-text="container.name"></td><td :data-label="t('tables.image')" x-text="container.image"></td><td :data-label="t('tables.status')" x-text="containerStatusText(container)"></td><td :data-label="t('tables.ports')" x-text="portsText(container)"></td><td :data-label="t('tables.bind')"><div x-show="tcpPorts(container).length === 0" class="muted" x-text="t('status.noTcpPort')"></div><div x-show="tcpPorts(container).length > 0" class="bind-panel"><div class="bind-controls"><span class="pill" :class="container.routeHint ? 'ok' : 'warn'" x-text="container.routeHint?.host || t('status.manual')"></span><input x-model="bindForms[container.id].host" :aria-label="t('aria.routeHost')"><select x-model.number="bindForms[container.id].port" :aria-label="t('aria.upstreamPort')" @change="onBindPortChanged(container)"><option :value="0" x-text="t('status.selectPort')"></option><template x-for="port in tcpPorts(container)" :key="port.privatePort + '-' + port.type"><option :value="port.privatePort" x-text="port.privatePort + '/' + port.type"></option></template></select><select x-model="bindForms[container.id].scheme" :aria-label="t('forms.upstreamScheme')"><option value="http">HTTP</option><option value="https">HTTPS</option></select><select x-model="bindForms[container.id].exposure" :aria-label="t('aria.exposure')"><option value="public" x-text="t('exposure.public')"></option><option value="protected" x-text="t('exposure.protected')"></option><option value="internal" x-text="t('exposure.internal')"></option></select><label class="mini-check"><input type="checkbox" x-model="bindForms[container.id].https"> <span x-text="t('forms.https')"></span></label><button class="primary-button small" type="button" :disabled="busy() || !canBindContainer(container)" @click="bindContainer(container)" x-text="t('actions.bind')"></button></div><p class="bind-hint muted" x-show="bindHint(container)" x-text="bindHint(container)"></p><div class="bind-actions" x-show="canUseSuggestedRoute(container)"><button class="secondary-button small" type="button" :disabled="busy()" @click="useSuggestedRoute(container)" x-text="t('actions.useSuggestedRoute')"></button></div></div></td></tr>
+                <tr><td :data-label="t('tables.container')" x-text="container.name"></td><td :data-label="t('tables.image')" x-text="container.image"></td><td :data-label="t('tables.status')" x-text="containerStatusText(container)"></td><td :data-label="t('tables.ports')" x-text="portsText(container)"></td><td :data-label="t('tables.bind')"><p class="bind-hint route-warning warn-text" x-show="container.routeWarning" x-text="translateBackendText(container.routeWarning)"></p><div x-show="tcpPorts(container).length === 0" class="muted" x-text="t('status.noTcpPort')"></div><div x-show="tcpPorts(container).length > 0" class="bind-panel"><div class="bind-controls"><span class="pill" :class="container.routeHint ? 'ok' : 'warn'" x-text="container.routeHint?.host || t('status.manual')"></span><input x-model="bindForms[container.id].host" :aria-label="t('aria.routeHost')"><select x-model.number="bindForms[container.id].port" :aria-label="t('aria.upstreamPort')" @change="onBindPortChanged(container)"><option :value="0" x-text="t('status.selectPort')"></option><template x-for="port in tcpPorts(container)" :key="port.privatePort + '-' + port.type"><option :value="port.privatePort" x-text="port.privatePort + '/' + port.type"></option></template></select><select x-model="bindForms[container.id].scheme" :aria-label="t('forms.upstreamScheme')"><option value="http">HTTP</option><option value="https">HTTPS</option></select><select x-model="bindForms[container.id].exposure" :aria-label="t('aria.exposure')"><option value="public" x-text="t('exposure.public')"></option><option value="protected" x-text="t('exposure.protected')"></option><option value="internal" x-text="t('exposure.internal')"></option></select><label class="mini-check"><input type="checkbox" x-model="bindForms[container.id].https"> <span x-text="t('forms.https')"></span></label><button class="primary-button small" type="button" :disabled="busy() || !canBindContainer(container)" @click="bindContainer(container)" x-text="t('actions.bind')"></button></div><p class="bind-hint muted" x-show="bindHint(container)" x-text="bindHint(container)"></p><div class="bind-actions" x-show="canUseSuggestedRoute(container)"><button class="secondary-button small" type="button" :disabled="busy()" @click="useSuggestedRoute(container)" x-text="t('actions.useSuggestedRoute')"></button></div></div></td></tr>
               </template>
               <tr class="table-message" x-show="!discoveryWarning && containers.length === 0"><td colspan="5" x-text="t('empty.noContainers')"></td></tr>
             </tbody></table></div>
@@ -164,11 +164,11 @@
         </section>
 
         <section id="security" class="view" x-show="activeView === 'security'">
-          <form class="settings-layout" @submit.prevent="saveSecuritySettings()">
+          <form class="settings-layout" @submit.prevent="saveSecuritySettings()" @input="markSecurityDirty()" @change="markSecurityDirty()">
             <div class="panel form-panel">
-              <div class="panel-header"><h2 x-text="t('sections.securityBaseline')"></h2></div>
+              <div class="panel-header"><h2 x-text="t('sections.securityBaseline')"></h2><span class="pill warn" x-show="securityDirty" x-cloak x-text="t('status.unsavedChanges')"></span></div>
               <label class="check"><input type="checkbox" x-model="securityForm.enabled"> <span x-text="t('forms.securityEnabled')"></span></label>
-              <label><span x-text="t('forms.maxRequestBodyMiB')"></span><input type="number" min="0" step="1" x-model.number="securityForm.maxRequestBodyMiB"><small class="field-note" x-text="t('forms.deniedMethodsHint')"></small></label>
+              <label><span x-text="t('forms.maxRequestBodyMiB')"></span><input type="number" min="0" step="any" x-model.number="securityForm.maxRequestBodyMiB"><small class="field-note" x-text="t('forms.deniedMethodsHint')"></small></label>
               <label><span x-text="t('forms.deniedMethods')"></span><textarea rows="3" x-model="securityForm.deniedMethodsText" placeholder="TRACE&#10;CONNECT"></textarea></label>
               <label><span x-text="t('forms.deniedPaths')"></span><textarea rows="3" x-model="securityForm.deniedPathsText" placeholder="/.git&#10;/.env"></textarea><small class="field-note" x-text="t('forms.deniedPathsHint')"></small></label>
               <label><span x-text="t('forms.allowedCidrs')"></span><textarea rows="3" x-model="securityForm.allowedCidrsText" placeholder="198.51.100.0/24"></textarea><small class="field-note" x-text="t('forms.allowedCidrsHint')"></small></label>
@@ -180,7 +180,7 @@
               <label class="check"><input type="checkbox" x-model="securityForm.allowBearerToken"> <span x-text="t('forms.allowBearerToken')"></span></label>
               <label class="check"><input type="checkbox" x-model="securityForm.allowAdminTokenHeader"> <span x-text="t('forms.allowAdminTokenHeader')"></span></label>
               <p class="form-note warn-text" x-show="!securityForm.allowBearerToken && !securityForm.allowAdminTokenHeader" x-text="t('msg.protectedPolicyRequired')"></p>
-              <div class="form-actions"><button class="primary-button" type="submit" :disabled="busy() || !settings?.persistenceAvailable || configurationImportPending() || (!securityForm.allowBearerToken && !securityForm.allowAdminTokenHeader)" x-text="t('actions.saveSecurity')"></button></div>
+              <div class="form-actions"><button class="primary-button" type="submit" :disabled="busy() || !settings?.persistenceAvailable || configurationImportPending() || (!securityForm.allowBearerToken && !securityForm.allowAdminTokenHeader)" x-text="t('actions.saveSecurity')"></button><button class="secondary-button" type="button" x-show="securityDirty" x-cloak :disabled="busy()" @click="discardSecurityChanges()" x-text="t('actions.discardChanges')"></button></div>
               <p class="form-note warn-text" x-show="settings && !settings.persistenceAvailable" x-text="t('msg.settingsUnavailable')"></p>
             </div>
           </form>
@@ -188,14 +188,14 @@
 
         <section id="settings" class="view" x-show="activeView === 'settings'">
           <form class="settings-layout" @submit.prevent="saveSystemSettings()">
-            <div class="panel form-panel">
-              <div class="panel-header"><h2 x-text="t('sections.systemSettings')"></h2><span class="pill warn" x-show="settings?.restartRequired" x-text="t('status.restartRequired')"></span></div>
+            <div class="panel form-panel" @input="markSystemDirty()" @change="markSystemDirty()">
+              <div class="panel-header"><h2 x-text="t('sections.systemSettings')"></h2><span class="pill-group"><span class="pill warn" x-show="systemDirty" x-cloak x-text="t('status.unsavedChanges')"></span><span class="pill warn" x-show="settings?.restartRequired" x-text="t('status.restartRequired')"></span></span></div>
               <label><span x-text="t('forms.deploymentMode')"></span><select x-model="systemForm.deploymentMode"><option value="container-socket" x-text="t('deployment.containerSocket')"></option><option value="azure-vm" x-text="t('deployment.azureVM')"></option></select></label>
               <p class="form-note"><strong x-text="activeDeploymentText()"></strong></p>
               <p class="form-note" x-text="t('settings.deploymentNote')"></p>
-              <label><span class="field-heading"><span x-text="t('forms.adminTokenNew')"></span><span class="pill ok" x-show="settings?.adminTokenConfigured" x-text="t('certificate.secretConfigured')"></span></span><input type="password" autocomplete="new-password" x-model="systemForm.adminToken"><small class="field-note" x-text="t('forms.adminTokenHint')"></small></label>
+              <label><span class="field-heading"><span x-text="t('forms.adminTokenNew')"></span><span class="pill ok" x-show="settings?.adminTokenConfigured" x-text="t('certificate.secretConfigured')"></span></span><input type="password" autocomplete="new-password" minlength="32" maxlength="512" pattern="[A-Za-z0-9._~\-]{32,512}" :title="t('forms.adminTokenPolicy')" x-model="systemForm.adminToken"><small class="field-note" x-text="t('forms.adminTokenPolicy')"></small><small class="field-note" x-text="t('forms.adminTokenHint')"></small></label>
             </div>
-            <div class="panel form-panel">
+            <div class="panel form-panel" @input="markSystemDirty()" @change="markSystemDirty()">
               <div class="panel-header"><h2 x-text="t('sections.azureSettings')"></h2></div>
               <label class="check"><input type="checkbox" x-model="systemForm.azureEnabled" @change="azurePermissionCheck = null"> <span x-text="t('forms.azureEnabled')"></span></label>
               <div class="nested-fields" x-show="systemForm.azureEnabled" @input="azurePermissionCheck = null">
@@ -205,10 +205,10 @@
                 <label x-show="systemForm.azureManageDNS"><span x-text="t('forms.azureResourceGroup')"></span><input :required="systemForm.azureEnabled && systemForm.azureManageDNS" x-model.trim="systemForm.azureResourceGroup" autocomplete="off"></label>
                 <label x-show="systemForm.azureManageDNS"><span x-text="t('forms.azureDnsZones')"></span><textarea rows="3" :required="systemForm.azureEnabled && systemForm.azureManageDNS" x-model="systemForm.azureDNSZonesText" placeholder="example.com | dns-rg"></textarea><small class="field-note" x-text="t('forms.azureDnsZonesHint')"></small></label>
                 <label x-show="systemForm.azureManageDNS"><span x-text="t('forms.azurePublicIp')"></span><input inputmode="decimal" :required="systemForm.azureEnabled && systemForm.azureManageDNS" x-model.trim="systemForm.azurePublicIP" placeholder="203.0.113.10"></label>
-                <label x-show="systemForm.azureManageNSG"><span x-text="t('forms.azureNsgResourceGroup')"></span><input :required="systemForm.azureEnabled && systemForm.azureManageNSG" x-model.trim="systemForm.azureNSGResourceGroup" autocomplete="off"></label>
-                <label x-show="systemForm.azureManageNSG"><span x-text="t('forms.azureNsgName')"></span><input :required="systemForm.azureEnabled && systemForm.azureManageNSG" x-model.trim="systemForm.azureNSGName"></label>
-                <label x-show="systemForm.azureManageNSG"><span x-text="t('forms.azureNsgPriority')"></span><input type="number" min="100" max="4096" :required="systemForm.azureEnabled && systemForm.azureManageNSG" x-model.number="systemForm.azureNSGPriority"></label>
-                <label x-show="systemForm.azureManageNSG"><span x-text="t('forms.azureNsgSources')"></span><textarea rows="3" x-model="systemForm.azureNSGSourcesText" placeholder="*"></textarea><small class="field-note" x-text="t('forms.azureNsgSourcesHint')"></small></label>
+                <label x-show="systemForm.azureManageNSG"><span x-text="t('forms.azureNsgResourceGroup')"></span><input :required="systemForm.azureEnabled && systemForm.azureManageNSG" :disabled="!systemForm.azureEnabled || !systemForm.azureManageNSG" x-model.trim="systemForm.azureNSGResourceGroup" autocomplete="off"></label>
+                <label x-show="systemForm.azureManageNSG"><span x-text="t('forms.azureNsgName')"></span><input :required="systemForm.azureEnabled && systemForm.azureManageNSG" :disabled="!systemForm.azureEnabled || !systemForm.azureManageNSG" x-model.trim="systemForm.azureNSGName"></label>
+                <label x-show="systemForm.azureManageNSG"><span x-text="t('forms.azureNsgPriority')"></span><input type="number" min="100" max="4096" :required="systemForm.azureEnabled && systemForm.azureManageNSG" :disabled="!systemForm.azureEnabled || !systemForm.azureManageNSG" x-model.number="systemForm.azureNSGPriority"></label>
+                <label x-show="systemForm.azureManageNSG"><span x-text="t('forms.azureNsgSources')"></span><textarea rows="3" :disabled="!systemForm.azureEnabled || !systemForm.azureManageNSG" x-model="systemForm.azureNSGSourcesText" placeholder="*"></textarea><small class="field-note" x-text="t('forms.azureNsgSourcesHint')"></small></label>
               </div>
               <p class="form-note" x-text="t('settings.azureIdentityNote')"></p>
               <p class="form-note" x-text="t('settings.azureStatusNote')"></p>
@@ -232,7 +232,7 @@
                   </div>
                 </template>
               </div>
-              <div class="form-actions"><button class="secondary-button" type="button" :disabled="busy() || !systemForm.azureEnabled" @click="checkAzurePermissions()" x-text="t('actions.checkAzurePermissions')"></button><button class="primary-button" type="submit" :disabled="busy() || !settings?.persistenceAvailable || configurationImportPending()" x-text="t('actions.saveSettings')"></button></div>
+              <div class="form-actions"><button class="secondary-button" type="button" :disabled="busy() || !systemForm.azureEnabled" @click="checkAzurePermissions()" x-text="t('actions.checkAzurePermissions')"></button><button class="primary-button" type="submit" :disabled="busy() || !settings?.persistenceAvailable || configurationImportPending()" x-text="t('actions.saveSettings')"></button><button class="secondary-button" type="button" x-show="systemDirty" x-cloak :disabled="busy()" @click="discardSystemChanges()" x-text="t('actions.discardChanges')"></button></div>
               <p class="form-note warn-text" x-show="settings && !settings.persistenceAvailable" x-text="t('msg.settingsUnavailable')"></p>
             </div>
             <div class="panel form-panel configuration-transfer-panel">
@@ -342,7 +342,7 @@
                     <time x-text="formatDate(event.time)"></time>
                     <div x-text="(event.subjects || []).join(', ') || '-'"></div>
                     <div class="warn-text" x-show="event.errorCode" x-text="t('certificates.error.' + event.errorCode)"></div>
-                    <div x-show="event.retryAt"><span x-text="t('certificates.retryAt')"></span>: <time x-text="formatDate(event.retryAt)"></time></div>
+                    <div x-show="!isUnsetTime(event.retryAt)"><span x-text="t('certificates.retryAt')"></span>: <time x-text="formatDate(event.retryAt)"></time></div>
                   </div>
                 </template>
               </section>
@@ -359,6 +359,7 @@
               <label><span x-text="t('forms.logSearch')"></span><input type="search" x-model.debounce.150ms="logQuery" :placeholder="t('logs.searchPlaceholder')"></label>
               <button class="secondary-button" type="button" :disabled="busy()" @click="refreshLogs()" x-text="t('actions.refreshLogs')"></button>
             </div>
+            <p class="certificate-message muted" x-show="logsLoading && logEntries.length === 0" x-text="t('logs.loading')"></p>
             <p class="certificate-message muted" x-show="logsLoaded && filteredLogEntries().length === 0" x-text="t('empty.noLogs')"></p>
             <div class="log-list" x-show="filteredLogEntries().length > 0">
               <template x-for="(entry, index) in filteredLogEntries()" :key="entry.time + entry.source + entry.message + index">

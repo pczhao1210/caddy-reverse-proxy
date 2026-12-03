@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/aidockerfarm/gateway/internal/model"
@@ -636,6 +637,9 @@ func (s *Store) validateRoutingRuleLocked(rule model.RoutingRule, replacingID st
 			return fmt.Errorf("pathPrefix must start with / and must not contain wildcards")
 		}
 	}
+	if err := validateExposure(rule.Exposure); err != nil {
+		return err
+	}
 	if err := validateRouteSecurity(rule.Security); err != nil {
 		return err
 	}
@@ -899,8 +903,18 @@ func defaultPort(protocol string) int {
 	return 80
 }
 
+var lastGeneratedID atomic.Int64
+
+// nextID keeps the timestamp-based format but never repeats a value, even when
+// the clock is coarse or two resources are created in the same nanosecond.
 func nextID(prefix string) string {
-	return fmt.Sprintf("%s-%d", prefix, time.Now().UnixNano())
+	for {
+		last := lastGeneratedID.Load()
+		candidate := max(time.Now().UnixNano(), last+1)
+		if lastGeneratedID.CompareAndSwap(last, candidate) {
+			return fmt.Sprintf("%s-%d", prefix, candidate)
+		}
+	}
 }
 
 func resourceIDPart(value string) string {

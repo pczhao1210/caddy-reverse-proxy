@@ -12,13 +12,13 @@ import (
 func graphFixture() (*debug.BuildInfo, []sourcePackage) {
 	info := &debug.BuildInfo{Path: "caddy", Main: debug.Module{Path: "caddy", Version: "(devel)"}, Deps: []*debug.Module{
 		{Path: "golang.org/x/crypto", Version: "v0.58.0"},
-		{Path: "github.com/go-jose/go-jose/v4", Version: "v4.1.5", Replace: &debug.Module{Path: "github.com/go-jose/go-jose/v4", Version: "v4.1.6"}},
+		{Path: "github.com/go-jose/go-jose/v4", Version: "v4.1.5", Replace: &debug.Module{Path: "github.com/go-jose/go-jose/v4", Version: "v4.1.9"}},
 		{Path: "go.step.sm/crypto", Version: "v0.91.1", Replace: &debug.Module{Path: "/opt/caddy-deps/crypto"}},
 	}}
 	packages := []sourcePackage{
 		{ImportPath: "caddy", Module: &module{Path: "caddy", Main: true}},
 		{ImportPath: "golang.org/x/crypto/ssh", Module: &module{Path: "golang.org/x/crypto", Version: "v0.58.0"}},
-		{ImportPath: "github.com/go-jose/go-jose/v4", Module: &module{Path: "github.com/go-jose/go-jose/v4", Version: "v4.1.5", Replace: &module{Path: "github.com/go-jose/go-jose/v4", Version: "v4.1.6"}}},
+		{ImportPath: "github.com/go-jose/go-jose/v4", Module: &module{Path: "github.com/go-jose/go-jose/v4", Version: "v4.1.5", Replace: &module{Path: "github.com/go-jose/go-jose/v4", Version: "v4.1.9"}}},
 		{ImportPath: "go.step.sm/crypto/jose", Module: &module{Path: "go.step.sm/crypto", Version: "v0.91.1", Replace: &module{Path: "/opt/caddy-deps/crypto"}}},
 	}
 	return info, packages

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -167,15 +168,49 @@ func (s *Server) Handler() http.Handler {
 	apiMux.HandleFunc("/api/audit", s.handleAudit)
 	apiMux.HandleFunc("/api/logs", s.handleLogs)
 	root.Handle("/api/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Cache-Control", "no-store")
+		// Reject unauthenticated requests before they can contend for the mutation
+		// lock, then authenticate again with the latest snapshot after acquiring it
+		// so a concurrently rotated token cannot be used for a queued mutation.
+		auth.Middleware(s.configSnapshot().Auth, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet || r.Method == http.MethodHead {
+				apiMux.ServeHTTP(w, r)
+				return
+			}
 			s.mutationMu.Lock()
 			defer s.mutationMu.Unlock()
-		}
-		auth.Middleware(s.configSnapshot().Auth, apiMux).ServeHTTP(w, r)
+			auth.Middleware(s.configSnapshot().Auth, apiMux).ServeHTTP(w, r)
+		})).ServeHTTP(w, r)
 	}))
 
 	root.Handle("/", uiassets.Handler())
-	return root
+	return withSecurityHeaders(root)
+}
+
+func withSecurityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		header := w.Header()
+		header.Set("X-Content-Type-Options", "nosniff")
+		header.Set("X-Frame-Options", "DENY")
+		header.Set("Referrer-Policy", "no-referrer")
+		header.Set("Content-Security-Policy", "frame-ancestors 'none'; base-uri 'none'; object-src 'none'")
+		next.ServeHTTP(w, r)
+	})
+}
+
+const maxJSONRequestBytes = 1 << 20
+
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, destination any) bool {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSONRequestBytes)).Decode(destination); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeError(w, http.StatusRequestEntityTooLarge, "request body exceeds the 1 MiB limit")
+			return false
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return false
+	}
+	return true
 }
 
 func (s *Server) handleLive(w http.ResponseWriter, r *http.Request) {
@@ -241,8 +276,7 @@ func (s *Server) handleRoutes(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"routes": s.store.List()})
 	case http.MethodPost:
 		var route model.RouteConfig
-		if err := json.NewDecoder(r.Body).Decode(&route); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
+		if !decodeJSONBody(w, r, &route) {
 			return
 		}
 		created, err := s.store.Add(route)
@@ -267,8 +301,7 @@ func (s *Server) handleRouteByID(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPut:
 		var route model.RouteConfig
-		if err := json.NewDecoder(r.Body).Decode(&route); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
+		if !decodeJSONBody(w, r, &route) {
 			return
 		}
 		route.ID = id
@@ -310,17 +343,15 @@ func (s *Server) handleContainers(w http.ResponseWriter, r *http.Request) {
 	}
 	gatewayNetworks := gatewayContainerNetworks(containers)
 	containers, routeHints = withoutGatewayContainer(containers, routeHints)
-	warnings := []string{}
 	for index := range containers {
-		if containers[index].RouteWarning != "" {
-			warnings = append(warnings, containers[index].Name+": "+containers[index].RouteWarning)
-		}
 		if port, err := bindPort(containers[index], 0); err == nil {
 			policy := containerBindPolicy(containers[index], gatewayNetworks, port)
 			containers[index].BindPolicy = &policy
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"containers": containers, "routeHints": routeHints, "gatewayNetworks": gatewayNetworks, "status": s.dockerStatus(), "warning": strings.Join(warnings, "; ")})
+	// Per-container problems stay on each container's routeWarning; the top-level
+	// warning is reserved for discovery-wide problems.
+	writeJSON(w, http.StatusOK, map[string]any{"containers": containers, "routeHints": routeHints, "gatewayNetworks": gatewayNetworks, "status": s.dockerStatus(), "warning": ""})
 }
 
 func (s *Server) handleBindContainer(w http.ResponseWriter, r *http.Request) {
@@ -333,8 +364,7 @@ func (s *Server) handleBindContainer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var request bindContainerRequest
-	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+	if !decodeJSONBody(w, r, &request) {
 		return
 	}
 	if strings.TrimSpace(request.ContainerID) == "" {
@@ -424,14 +454,36 @@ func (s *Server) dockerStatus() dockerStatus {
 	return status
 }
 
+const minContainerIDPrefixLength = 12
+
+// findContainer accepts an exact ID or name, or an unambiguous ID prefix at
+// least as long as Docker's short ID so a short or empty value cannot select
+// an arbitrary container.
 func findContainer(containers []model.ContainerService, id string) (model.ContainerService, bool) {
 	id = strings.TrimSpace(id)
+	if id == "" {
+		return model.ContainerService{}, false
+	}
 	for _, container := range containers {
-		if container.ID == id || strings.HasPrefix(container.ID, id) || container.Name == id {
+		if container.ID == id || container.Name == id {
 			return container, true
 		}
 	}
-	return model.ContainerService{}, false
+	if len(id) < minContainerIDPrefixLength {
+		return model.ContainerService{}, false
+	}
+	var match model.ContainerService
+	matches := 0
+	for _, container := range containers {
+		if strings.HasPrefix(container.ID, id) {
+			match = container
+			matches++
+		}
+	}
+	if matches != 1 {
+		return model.ContainerService{}, false
+	}
+	return match, true
 }
 
 func withoutGatewayContainer(containers []model.ContainerService, routeHints []model.RouteConfig) ([]model.ContainerService, []model.RouteConfig) {
@@ -598,12 +650,11 @@ func publishedTCPPort(container model.ContainerService, privatePort int) int {
 }
 
 func normalizeExposure(value string) string {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "internal", "protected":
-		return strings.ToLower(strings.TrimSpace(value))
-	default:
+	exposure := strings.ToLower(strings.TrimSpace(value))
+	if exposure == "" {
 		return "public"
 	}
+	return exposure
 }
 
 func shortID(id string) string {
@@ -697,8 +748,7 @@ func (s *Server) handleCertificate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var cert model.CertificateConfig
-		if err := json.NewDecoder(r.Body).Decode(&cert); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
+		if !decodeJSONBody(w, r, &cert) {
 			return
 		}
 		cfg := s.configSnapshot()

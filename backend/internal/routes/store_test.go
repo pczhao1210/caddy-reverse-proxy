@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/aidockerfarm/gateway/internal/model"
@@ -88,6 +89,20 @@ func TestAddNormalizesInternalRoute(t *testing.T) {
 	}
 	if route.Exposure != "internal" {
 		t.Fatalf("route.Exposure = %q", route.Exposure)
+	}
+}
+
+func TestAddRejectsUnknownExposure(t *testing.T) {
+	store := NewStore(filepath.Join(t.TempDir(), "routes.json"))
+	if _, err := store.Add(model.RouteConfig{Host: "app.example.com", Exposure: "privte", Upstreams: []model.UpstreamTarget{{URL: "http://app:8080"}}}); err == nil || !strings.Contains(err.Error(), "exposure") {
+		t.Fatalf("Add() error = %v, want exposure validation error", err)
+	}
+	if len(store.List()) != 0 || len(store.RoutingRules()) != 0 {
+		t.Fatalf("rejected exposure was persisted: routes=%#v rules=%#v", store.List(), store.RoutingRules())
+	}
+	route, err := store.Add(model.RouteConfig{Host: "public.example.com", Upstreams: []model.UpstreamTarget{{URL: "http://app:8080"}}})
+	if err != nil || route.Exposure != "public" || !route.Public {
+		t.Fatalf("empty exposure route = %#v, err = %v, want public default", route, err)
 	}
 }
 
@@ -625,5 +640,23 @@ func TestStageResourcesWaitsForExplicitPersistence(t *testing.T) {
 	}
 	if got := afterApply.List(); len(got) != 1 || got[0].Host != "staged.example.com" {
 		t.Fatalf("routes persisted after Apply = %#v", got)
+	}
+}
+
+func TestNextIDIsUniqueUnderConcurrency(t *testing.T) {
+	const count = 2000
+	ids := make(chan string, count)
+	var group sync.WaitGroup
+	for range count {
+		group.Go(func() { ids <- nextID("route") })
+	}
+	group.Wait()
+	close(ids)
+	seen := make(map[string]struct{}, count)
+	for id := range ids {
+		if _, duplicate := seen[id]; duplicate {
+			t.Fatalf("nextID returned duplicate %q", id)
+		}
+		seen[id] = struct{}{}
 	}
 }

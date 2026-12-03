@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
@@ -57,8 +56,7 @@ func (s *Server) handleSecuritySettings(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var request securitySettingsRequest
-	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+	if !decodeJSONBody(w, r, &request) {
 		return
 	}
 	active := s.configSnapshot()
@@ -108,8 +106,7 @@ func (s *Server) handleSystemSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var request systemSettingsRequest
-	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+	if !decodeJSONBody(w, r, &request) {
 		return
 	}
 	active := s.configSnapshot()
@@ -163,8 +160,7 @@ func (s *Server) handleAzurePermissions(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var request azurePermissionCheckRequest
-	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+	if !decodeJSONBody(w, r, &request) {
 		return
 	}
 	result, err := s.azurePermissionChecker.Check(r.Context(), request.Azure)

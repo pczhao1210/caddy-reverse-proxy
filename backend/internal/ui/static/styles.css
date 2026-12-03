@@ -217,6 +217,8 @@ input:focus, select:focus, textarea:focus { outline: 2px solid rgba(0, 122, 120,
 .bind-controls > .mini-check { grid-area: https; }
 .bind-controls > button { grid-area: action; }
 .bind-hint { margin: 0; font-size: 12px; line-height: 1.5; }
+.route-warning { margin-bottom: 6px; overflow-wrap: anywhere; }
+.pill-group { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 .bind-actions { display: flex; justify-content: flex-start; }
 .muted { color: var(--muted); }
 .login-dialog, .confirm-dialog { width: min(420px, calc(100vw - 32px)); border: 0; border-radius: 8px; padding: 0; box-shadow: 0 24px 70px rgba(20, 30, 24, .28); }

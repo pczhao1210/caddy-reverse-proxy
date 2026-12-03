@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/http"
 	"net/url"
 	"sort"
 	"strconv"
@@ -40,11 +41,16 @@ func (r *Renderer) Render(input []model.RouteConfig) ([]byte, error) {
 	r.mu.RUnlock()
 
 	routeList := append([]model.RouteConfig{}, input...)
+	if err := validateHeaderMatcherSecrets(cfg.Auth); err != nil {
+		return nil, err
+	}
 	if cfg.Control.ManagementHost != "" {
 		if !cfg.Auth.Required || len(authTokens(cfg.Auth)) == 0 {
 			return nil, fmt.Errorf("management host requires API authentication and an admin token")
 		}
-		routeList = append(routeList, model.RouteConfig{
+		managementHost := normalizedHost(cfg.Control.ManagementHost)
+		filtered := make([]model.RouteConfig, 0, len(routeList)+1)
+		filtered = append(filtered, model.RouteConfig{
 			ID:       "management-ui",
 			Host:     cfg.Control.ManagementHost,
 			Exposure: "public",
@@ -56,6 +62,13 @@ func (r *Renderer) Render(input []model.RouteConfig) ([]byte, error) {
 				{Name: "management-ui", URL: "http://" + loopbackTarget(cfg.Control.Listen)},
 			},
 		})
+		for _, route := range routeList {
+			if normalizedHost(route.Host) == managementHost {
+				continue
+			}
+			filtered = append(filtered, route)
+		}
+		routeList = filtered
 	}
 	sort.SliceStable(routeList, func(left int, right int) bool {
 		leftHost := strings.ToLower(routeList[left].Host)
@@ -178,6 +191,18 @@ func (r *Renderer) Render(input []model.RouteConfig) ([]byte, error) {
 	config := map[string]any{
 		"admin": map[string]any{
 			"listen": adminListenFromEndpoint(cfg.Gateway.CaddyAdminEndpoint),
+			"config": map[string]any{"persist": false},
+		},
+		"logging": map[string]any{
+			"logs": map[string]any{
+				"default": map[string]any{
+					"encoder": map[string]any{
+						"format": "filter",
+						"wrap":   map[string]any{"format": "json"},
+						"fields": redactedLogFields(cfg.Auth),
+					},
+				},
+			},
 		},
 		"storage": map[string]any{
 			"module": "file_system",
@@ -221,6 +246,11 @@ func wildcardCertificateCoversHost(subjects []string, host string) bool {
 }
 
 func renderRoute(route model.RouteConfig, auth model.AuthConfig, security model.SecurityConfig, internalSourceRanges []string) ([]map[string]any, error) {
+	switch route.Exposure {
+	case "", "public", "internal", "protected":
+	default:
+		return nil, fmt.Errorf("route %s: unsupported exposure %q", route.ID, route.Exposure)
+	}
 	match := routeMatch(route)
 	if route.Exposure == "internal" {
 		if len(internalSourceRanges) == 0 {
@@ -554,6 +584,50 @@ func authTokens(auth model.AuthConfig) []string {
 	return output
 }
 
+// Caddy header matchers expand placeholders and treat '*' as a wildcard, so
+// secrets must be restricted to literal-safe characters before rendering.
+func validateHeaderMatcherSecrets(auth model.AuthConfig) error {
+	for _, token := range authTokens(auth) {
+		if !literalHeaderMatcherValue(token) {
+			return fmt.Errorf("admin token contains characters that are unsafe for gateway header matching")
+		}
+	}
+	if auth.ProtectedRoutes.AdditionalHeaderValue != "" && !literalHeaderMatcherValue(auth.ProtectedRoutes.AdditionalHeaderValue) {
+		return fmt.Errorf("protected route custom header value contains characters that are unsafe for gateway header matching")
+	}
+	return nil
+}
+
+func literalHeaderMatcherValue(value string) bool {
+	if value == "" {
+		return false
+	}
+	for index := 0; index < len(value); index++ {
+		character := value[index]
+		switch {
+		case character >= 'A' && character <= 'Z', character >= 'a' && character <= 'z', character >= '0' && character <= '9':
+		case character == '.', character == '_', character == '~', character == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func redactedLogFields(auth model.AuthConfig) map[string]any {
+	fields := map[string]any{
+		"request>headers>X-Admin-Token": map[string]any{"filter": "delete"},
+	}
+	if name := strings.TrimSpace(auth.ProtectedRoutes.AdditionalHeaderName); name != "" {
+		fields["request>headers>"+http.CanonicalHeaderKey(name)] = map[string]any{"filter": "delete"}
+	}
+	return fields
+}
+
+func normalizedHost(host string) string {
+	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+}
+
 func tlsAutomation(cfg model.CertificateConfig) map[string]any {
 	issuer := strings.ToLower(strings.TrimSpace(cfg.Issuer))
 	if issuer == "" || issuer == "default" {
@@ -689,9 +763,9 @@ func listenerAddress(cfg model.GatewayConfig, protocol string, port int) string 
 }
 
 func adminListenFromEndpoint(endpoint string) string {
-	parsed, err := url.Parse(endpoint)
-	if err != nil || parsed.Host == "" {
+	admin, err := parseAdminEndpoint(endpoint)
+	if err != nil {
 		return "127.0.0.1:2019"
 	}
-	return parsed.Host
+	return admin.listen
 }

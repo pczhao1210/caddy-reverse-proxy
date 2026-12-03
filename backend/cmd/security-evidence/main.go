@@ -81,8 +81,8 @@ func verifyGraph(info *debug.BuildInfo, packages []sourcePackage) (string, int, 
 		}
 	}
 	if strings.Contains(info.Path, "caddy") {
-		if expected["github.com/go-jose/go-jose/v4"] != identity("github.com/go-jose/go-jose/v4", "v4.1.6") {
-			return "", 0, fmt.Errorf("Caddy does not use JOSE v4.1.6")
+		if expected["github.com/go-jose/go-jose/v4"] != identity("github.com/go-jose/go-jose/v4", "v4.1.9") {
+			return "", 0, fmt.Errorf("Caddy does not use JOSE v4.1.9")
 		}
 	}
 	actual := make(map[string]string)

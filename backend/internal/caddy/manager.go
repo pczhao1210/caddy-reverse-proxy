@@ -2,6 +2,7 @@ package caddy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -9,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -68,6 +68,10 @@ func (m *Manager) Start(ctx context.Context, initialConfig []byte) error {
 
 	configPath := filepath.Join(m.cfg.StateDir, "caddy.bootstrap.json")
 	if err := os.WriteFile(configPath, initialConfig, 0o600); err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	if err := prepareAdminSocket(m.cfg.CaddyAdminEndpoint); err != nil {
 		m.mu.Unlock()
 		return err
 	}
@@ -136,8 +140,13 @@ func (m *Manager) wait(ctx context.Context, cmd *exec.Cmd) {
 }
 
 func (m *Manager) waitForAdmin(ctx context.Context) error {
-	endpoint := strings.TrimRight(m.cfg.CaddyAdminEndpoint, "/") + "/config/"
-	client := &http.Client{Timeout: 250 * time.Millisecond}
+	admin, err := parseAdminEndpoint(m.cfg.CaddyAdminEndpoint)
+	if err != nil {
+		return err
+	}
+	endpoint := admin.baseURL + "/config/"
+	client := admin.httpClient(250 * time.Millisecond)
+	defer client.CloseIdleConnections()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
@@ -157,7 +166,32 @@ func (m *Manager) waitForAdmin(ctx context.Context) error {
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
-	return fmt.Errorf("caddy admin endpoint %s was not ready", endpoint)
+	return fmt.Errorf("caddy admin endpoint %s was not ready", m.cfg.CaddyAdminEndpoint)
+}
+
+// A socket left behind by an unclean exit would make Caddy fail to bind.
+func prepareAdminSocket(endpoint string) error {
+	admin, err := parseAdminEndpoint(endpoint)
+	if err != nil || admin.socketPath == "" {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(admin.socketPath), 0o700); err != nil {
+		return fmt.Errorf("create caddy admin socket directory: %w", err)
+	}
+	info, err := os.Lstat(admin.socketPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("inspect caddy admin socket: %w", err)
+	}
+	if info.Mode()&os.ModeSocket == 0 {
+		return fmt.Errorf("caddy admin socket path %s exists and is not a socket", admin.socketPath)
+	}
+	if err := os.Remove(admin.socketPath); err != nil {
+		return fmt.Errorf("remove stale caddy admin socket: %w", err)
+	}
+	return nil
 }
 
 func (m *Manager) Stop() {

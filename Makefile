@@ -1,8 +1,8 @@
 SHELL := /bin/sh
 
 IMAGE ?= pczhao1210/caddy-reverse-proxy:latest
-SOCKET_PROXY_IMAGE ?= caddy-reverse-proxy-socket-proxy:0.5.0-haproxy3.4.7
-HTTPBIN_IMAGE ?= caddy-reverse-proxy-httpbin:2.26.0-go1.27.3
+SOCKET_PROXY_IMAGE ?= caddy-reverse-proxy-socket-proxy:0.5.0-haproxy3.4.9
+HTTPBIN_IMAGE ?= caddy-reverse-proxy-httpbin:2.26.0-go1.27.4
 BACKEND_DIR := backend
 ENV_FILE ?= .env
 
@@ -25,7 +25,7 @@ help:
 	@printf '%s\n' '  compose-down  Stop the VM profile sample stack'
 
 test:
-	docker run --rm -v "$$(pwd)/$(BACKEND_DIR):/src" -w /src golang:1.27.3-alpine3.24@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb go test ./...
+	docker run --rm -v "$$(pwd)/$(BACKEND_DIR):/src" -w /src golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 go test ./...
 
 test-e2e:
 	ENV_FILE=$(ENV_FILE) ./scripts/e2e-caddy-routing.sh
@@ -42,7 +42,7 @@ docker-push:
 
 docker-run:
 	@test -f $(ENV_FILE) || { printf '%s\n' 'Missing $(ENV_FILE). Create one first, for example: cp .env.example .env' >&2; exit 1; }
-	docker run --rm --env-file $(ENV_FILE) -p 8080:8080 -p 8081:80 \
+	docker run --rm --env-file $(ENV_FILE) -p 127.0.0.1:8080:8080 -p 127.0.0.1:8081:80 \
 		-v "$$(pwd)/config:/config:ro" \
 		-v gateway-data:/data \
 		-v /var/run/docker.sock:/var/run/docker.sock:ro \
@@ -58,9 +58,9 @@ compose-up-proxy:
 
 compose-prod-up:
 	@test -f $(ENV_FILE) || { printf '%s\n' 'Missing $(ENV_FILE). Create one first, for example: cp .env.example .env' >&2; exit 1; }
-	@token="$$(sed -n 's/^GATEWAY_ADMIN_TOKEN=//p' $(ENV_FILE) | tail -n 1)"; \
-	if test -z "$$token" || test "$$token" = 'change-me'; then \
-		printf '%s\n' 'Set GATEWAY_ADMIN_TOKEN to a strong random value before production startup.' >&2; \
+	@token="$$(sed -n 's/^GATEWAY_ADMIN_TOKEN=//p' $(ENV_FILE) | tail -n 1 | sed -e "s/^[\"']//" -e "s/[\"']\$$//")"; \
+	if ! printf '%s' "$$token" | grep -Eqx '[A-Za-z0-9._~-]{32,512}'; then \
+		printf '%s\n' 'Set GATEWAY_ADMIN_TOKEN to 32-512 random characters from A-Z a-z 0-9 . _ ~ - before production startup.' >&2; \
 		exit 1; \
 	fi
 	GATEWAY_ENV_FILE=$(abspath $(ENV_FILE)) IMAGE=$(IMAGE) docker compose --env-file $(ENV_FILE) -f deploy/vm/docker-compose.production.yml up -d --wait --wait-timeout 120

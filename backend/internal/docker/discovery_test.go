@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/aidockerfarm/gateway/internal/model"
@@ -98,6 +99,31 @@ func TestLabelRoutesRequireReachableSharedNetwork(t *testing.T) {
 	service.Networks = []string{"bridge"}
 	if address := SharedNetworkAddress(service, []string{"bridge"}); address != "" {
 		t.Fatalf("default bridge cannot resolve service names: %s", address)
+	}
+}
+
+func TestLabelRoutesRejectUnknownExposureAndInvalidHost(t *testing.T) {
+	base := model.ContainerService{
+		ID:               "workload-id",
+		Labels:           map[string]string{"caddy.enable": "true", "caddy.host": "App.Example.COM.", "caddy.port": "8080"},
+		Networks:         []string{"shared"},
+		NetworkEndpoints: []model.NetworkEndpoint{{Name: "shared", Address: "10.0.0.4"}},
+	}
+	route, problem := routeFromLabelsWithReason(base, []string{"shared"})
+	if problem != "" || route.Host != "app.example.com" || route.Exposure != "public" || !route.Public {
+		t.Fatalf("route = %#v, problem = %q, want normalized public route", route, problem)
+	}
+
+	typo := base
+	typo.Labels = map[string]string{"caddy.enable": "true", "caddy.host": "app.example.com", "caddy.port": "8080", "exposure.mode": "privte"}
+	if _, problem := routeFromLabelsWithReason(typo, []string{"shared"}); !strings.Contains(problem, "exposure.mode") {
+		t.Fatalf("unknown exposure problem = %q, want exposure diagnostic", problem)
+	}
+
+	badHost := base
+	badHost.Labels = map[string]string{"caddy.enable": "true", "caddy.host": "https://app.example.com", "caddy.port": "8080"}
+	if _, problem := routeFromLabelsWithReason(badHost, []string{"shared"}); !strings.Contains(problem, "host") {
+		t.Fatalf("invalid host problem = %q, want host diagnostic", problem)
 	}
 }
 

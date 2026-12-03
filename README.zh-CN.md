@@ -5,14 +5,14 @@
 AI Docker Farm 边缘网关是一个面向 Docker 与 Azure 工作负载的自托管入口平台。它被设计为单个容器镜像，可直接在 80 和 443 端口接收互联网流量，通过内嵌的 Caddy 运行时转发请求，提供管理 UI，并协调 Docker 发现以及 Azure DNS 与网络状态。
 
 已发布镜像：`docker.io/pczhao1210/caddy-reverse-proxy:latest`  
-当前 digest：`sha256:0e75a5bbeccb3b9354516e757bb805803a501cf6cca03988028e03030aa94c52`
+2026-12-03 的 digest：`sha256:47e06850ff871b9af80cb6e031c9073c3f1535808e651097b01387a80858d892`（多平台索引，基于 [2026-10-30 基线](docs/operations.zh-CN.md#依赖升级与配置修复2026-10-30)构建：Caddy v2.11.7、Alpine 3.24.3）。固定 digest 前请用 `docker buildx imagetools inspect` 重新解析。
 
-[2026-10-30 依赖与配置修复](docs/operations.zh-CN.md#依赖升级与配置修复2026-10-30) 目前仅为源码/本地构建变更，并非新的 `latest` 发布，包含[可审计的本地 JOSE v4 补丁与证据绑定扫描](docs/operations.zh-CN.md#本地-jose-迁移与证据绑定扫描)，发布现在要求安装 Trivy。socket-proxy Compose 部署需要按该说明预先准备受控配套镜像。
+[2026-12-03 安全加固与依赖刷新](docs/operations.zh-CN.md#安全加固与依赖刷新2026-12-03)仅为源码/本地构建变更，尚未发布。其中包含不兼容变更（管理员令牌策略、Caddy Admin API 改用 Unix socket、暴露模式失败即关闭），升级前请阅读迁移说明。构建包含[可审计的本地 JOSE v4 补丁与证据绑定扫描](docs/operations.zh-CN.md#本地-jose-迁移与证据绑定扫描)，发布要求安装 Trivy。socket-proxy Compose 部署需要按该说明预先准备受控配套镜像。
 
 ## MVP 范围
 
 - 单一网关容器镜像。
-- 通过仅监听本地回环的管理端点管理内嵌 Caddy 运行时。
+- 通过权限为 `0600` 的本地 Unix socket 管理端点管理内嵌 Caddy 运行时。
 - 使用 Go 构建控制平面 API，并内嵌静态管理 UI。
 - VM 部署支持显式路由，并可在与 Docker 工作负载同机时启用标签发现。
 - 可从 Cloud Shell 或本地 Azure CLI 环境交互创建独立 Azure VM。

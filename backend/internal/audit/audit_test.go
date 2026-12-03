@@ -31,6 +31,35 @@ func TestRecordAndReadLast(t *testing.T) {
 	}
 }
 
+func TestRecordRotatesAndReadLastSpansGenerations(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "audit.jsonl")
+	logger := NewLogger(model.AuditConfig{Enabled: true, File: file}, nil)
+	logger.maxBytes = 200
+	for index := 0; index < 6; index++ {
+		if err := logger.Record(context.Background(), "event", map[string]any{"index": index}); err != nil {
+			t.Fatalf("Record(%d) error = %v", index, err)
+		}
+	}
+	for _, path := range []string{file, file + ".1"} {
+		info, err := os.Stat(path)
+		if err != nil || info.Size() > 200 {
+			t.Fatalf("%s size = %v, err = %v; want bounded generation", path, info, err)
+		}
+	}
+	events, err := logger.ReadLast(3)
+	if err != nil || len(events) != 3 {
+		t.Fatalf("ReadLast(3) = %#v, %v", events, err)
+	}
+	for offset, event := range events {
+		if event.Fields["index"] != float64(3+offset) {
+			t.Fatalf("events out of order across rotation: %#v", events)
+		}
+	}
+	if events, err := logger.ReadLast(1000); err != nil || len(events) == 0 || len(events) > 500 {
+		t.Fatalf("ReadLast(1000) returned %d events, err = %v", len(events), err)
+	}
+}
+
 type countedReader struct {
 	io.ReaderAt
 	bytesRead int

@@ -8,7 +8,7 @@
   "gateway": {
     "httpListen": ":80",
     "httpsListen": ":443",
-    "caddyAdminEndpoint": "http://127.0.0.1:2019",
+    "caddyAdminEndpoint": "unix:///data/platform/caddy-admin.sock",
     "caddyBin": "caddy",
     "stateDir": "/data/platform",
     "caddyDataDir": "/data/caddy",

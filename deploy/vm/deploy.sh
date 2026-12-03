@@ -244,7 +244,7 @@ validate_ssh_public_key_file() {
   local input_file=$1 key_type
 
   case "$input_file" in
-    ~/*) input_file="$HOME/${input_file#\~/}" ;;
+    \~/*) input_file="$HOME/${input_file#\~/}" ;;
   esac
   [[ -f "$input_file" && -r "$input_file" ]] || fail "SSH public key file is not readable: $input_file"
   input_file=$(realpath -e -- "$input_file")
@@ -438,7 +438,7 @@ choose_generated_ssh_key() {
   while :; do
     private_key=$(prompt_value "New SSH private key file" "$default_private_key")
     case "$private_key" in
-      ~/*) private_key="$HOME/${private_key#\~/}" ;;
+      \~/*) private_key="$HOME/${private_key#\~/}" ;;
     esac
     if [[ "$private_key" != /* ]]; then
       printf 'SSH private key path must be absolute.\n' >&2
@@ -601,8 +601,11 @@ choose_subscription() {
   local current_subscription_id default_index=0 index name subscription_id
   local subscription_records subscription_labels=() subscription_ids=()
 
-  current_subscription_id=$(az account show --query id -o tsv)
-  mapfile -t subscription_records < <(az account list --query "[?state=='Enabled'].[name,id]" -o tsv)
+  local subscription_output
+  current_subscription_id=$(az account show --query id -o tsv) || fail "Azure could not show the current subscription."
+  subscription_output=$(az account list --query "[?state=='Enabled'].[name,id]" -o tsv) ||
+    fail "Azure could not list subscriptions."
+  mapfile -t subscription_records < <(printf '%s\n' "$subscription_output" | sed '/^$/d')
   ((${#subscription_records[@]} > 0)) || fail "No enabled Azure subscription is available."
 
   for index in "${!subscription_records[@]}"; do
@@ -625,11 +628,11 @@ choose_location() {
   local search search_lower index name display_name selected_index
   local location_records matches=() labels=() names=()
 
-  mapfile -t location_records < <(
-    az account list-locations \
-      --query "[?metadata.regionType=='Physical'].[name,displayName]" \
-      -o tsv | sort -k2
-  )
+  local location_output
+  location_output=$(az account list-locations \
+    --query "[?metadata.regionType=='Physical'].[name,displayName]" \
+    -o tsv) || fail "Azure could not list regions."
+  mapfile -t location_records < <(printf '%s\n' "$location_output" | sed '/^$/d' | sort -k2)
   ((${#location_records[@]} > 0)) || fail "Azure returned no physical regions."
 
   while :; do
@@ -675,11 +678,11 @@ choose_vnet() {
   local index name resource_group selected_index
   local vnet_records vnet_labels=() vnet_names=() vnet_resource_groups=()
 
-  mapfile -t vnet_records < <(
-    az network vnet list \
-      --query "[?location=='$LOCATION'].[name,resourceGroup]" \
-      -o tsv
-  )
+  local vnet_output
+  vnet_output=$(az network vnet list \
+    --query "[?location=='$LOCATION'].[name,resourceGroup]" \
+    -o tsv) || fail "Azure could not list virtual networks in $LOCATION."
+  mapfile -t vnet_records < <(printf '%s\n' "$vnet_output" | sed '/^$/d')
 
   for index in "${!vnet_records[@]}"; do
     IFS=$'\t' read -r name resource_group <<<"${vnet_records[$index]}"
@@ -716,13 +719,13 @@ choose_subnet() {
   local subnet_records subnet_labels=() subnet_names=() subnet_ids=()
 
   [[ "$VNET_ACTION" == "existing" ]] || return
-  mapfile -t subnet_records < <(
-    az network vnet subnet list \
-      --resource-group "$VNET_RESOURCE_GROUP" \
-      --vnet-name "$VNET_NAME" \
-      --query "[?length(delegations)==\`0\`].[name,id]" \
-      -o tsv
-  )
+  local subnet_output
+  subnet_output=$(az network vnet subnet list \
+    --resource-group "$VNET_RESOURCE_GROUP" \
+    --vnet-name "$VNET_NAME" \
+    --query "[?length(delegations)==\`0\`].[name,id]" \
+    -o tsv) || fail "Azure could not list subnets in $VNET_NAME."
+  mapfile -t subnet_records < <(printf '%s\n' "$subnet_output" | sed '/^$/d')
 
   for index in "${!subnet_records[@]}"; do
     IFS=$'\t' read -r name resource_id <<<"${subnet_records[$index]}"
@@ -1192,7 +1195,16 @@ wait_for_gateway() {
 
   read -r -d '' remote_script <<'REMOTE_SCRIPT' || true
 set -eu
-cloud-init status --wait
+cloud_init_status=0
+cloud-init status --wait || cloud_init_status=$?
+case "$cloud_init_status" in
+  0) ;;
+  2) printf 'WARNING: cloud-init reported recoverable errors; continuing with gateway readiness checks.\n' >&2 ;;
+  *)
+    cloud-init status --long >&2 || true
+    exit "$cloud_init_status"
+    ;;
+esac
 attempt=0
 while [ "$attempt" -lt 60 ]; do
   if curl -fsS http://127.0.0.1:8080/readyz >/dev/null 2>&1; then

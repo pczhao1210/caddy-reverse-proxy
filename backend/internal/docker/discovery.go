@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/aidockerfarm/gateway/internal/model"
+	"github.com/aidockerfarm/gateway/internal/routes"
 )
 
 type Discoverer struct {
@@ -104,11 +105,11 @@ func (d *Discoverer) Discover(ctx context.Context) ([]model.ContainerService, []
 			service.RouteWarning = "automatic route skipped: gateway container could not be identified"
 			continue
 		}
-		if route, ok := routeFromLabels(*service, gateway.Networks); ok {
+		if route, problem := routeFromLabelsWithReason(*service, gateway.Networks); problem == "" {
 			service.RouteHint = &route
 			routeList = append(routeList, route)
 		} else {
-			service.RouteWarning = "automatic route skipped: no reachable shared-network address or invalid routing labels"
+			service.RouteWarning = problem
 		}
 	}
 	sort.Slice(services, func(left int, right int) bool { return services[left].Name < services[right].Name })
@@ -157,13 +158,22 @@ func toService(container containerPayload) model.ContainerService {
 }
 
 func routeFromLabels(service model.ContainerService, gatewayNetworks []string) (model.RouteConfig, bool) {
+	route, problem := routeFromLabelsWithReason(service, gatewayNetworks)
+	return route, problem == ""
+}
+
+func routeFromLabelsWithReason(service model.ContainerService, gatewayNetworks []string) (model.RouteConfig, string) {
+	const invalidLabels = "automatic route skipped: no reachable shared-network address or invalid routing labels"
 	labels := service.Labels
 	if !labelTrue(labels["caddy.enable"]) {
-		return model.RouteConfig{}, false
+		return model.RouteConfig{}, "automatic route disabled"
 	}
-	host := strings.TrimSpace(labels["caddy.host"])
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(labels["caddy.host"])), ".")
 	if host == "" {
-		return model.RouteConfig{}, false
+		return model.RouteConfig{}, invalidLabels
+	}
+	if err := routes.ValidateHost(host); err != nil {
+		return model.RouteConfig{}, "automatic route skipped: " + err.Error()
 	}
 	port := labels["caddy.port"]
 	if port == "" {
@@ -176,22 +186,27 @@ func routeFromLabels(service model.ContainerService, gatewayNetworks []string) (
 	}
 	portNumber, err := strconv.Atoi(port)
 	if err != nil || portNumber < 1 || portNumber > 65535 {
-		return model.RouteConfig{}, false
+		return model.RouteConfig{}, invalidLabels
 	}
-	exposure := strings.ToLower(labels["exposure.mode"])
+	exposure := strings.ToLower(strings.TrimSpace(labels["exposure.mode"]))
 	if exposure == "" {
 		exposure = "public"
 	}
-	public := exposure == "" || exposure == "public" || exposure == "protected"
+	switch exposure {
+	case "public", "internal", "protected":
+	default:
+		return model.RouteConfig{}, fmt.Sprintf("automatic route skipped: exposure.mode %q must be public, internal, or protected", exposure)
+	}
+	public := exposure == "public" || exposure == "protected"
 	protected := exposure == "protected"
 	upstreamAddress := SharedNetworkAddress(service, gatewayNetworks)
 	if upstreamAddress == "" {
-		return model.RouteConfig{}, false
+		return model.RouteConfig{}, invalidLabels
 	}
 	healthPath := strings.TrimSpace(labels["caddy.health_path"])
 	return model.RouteConfig{
 		ID:         "docker-" + shortID(service.ID),
-		Host:       strings.ToLower(host),
+		Host:       host,
 		Exposure:   exposure,
 		Enabled:    true,
 		Public:     public,
@@ -201,7 +216,7 @@ func routeFromLabels(service model.ContainerService, gatewayNetworks []string) (
 		Source:     "docker",
 		Discovered: true,
 		Upstreams:  []model.UpstreamTarget{{Name: upstreamAddress, URL: "http://" + net.JoinHostPort(upstreamAddress, port), HealthPath: healthPath}},
-	}, true
+	}, ""
 }
 
 func cleanName(names []string) string {

@@ -30,19 +30,21 @@ docker pull pczhao1210/caddy-reverse-proxy:latest
 
 Install Docker Engine and make sure host TCP ports 80 and 443 are available. This example does not require a Docker socket or cloud credentials.
 
-Create a private `gateway.env` file with these settings. Replace the placeholder with a long, randomly generated token before starting; it is the console/API credential, not a sample password to reuse.
+Create a private `gateway.env` file with a freshly generated token; it is the console/API credential. Tokens must be 32–512 characters from `A-Z a-z 0-9 . _ ~ -`.
 
-```dotenv
+```sh
+umask 077
+cat > gateway.env <<EOF
 GATEWAY_AUTH_REQUIRED=true
-GATEWAY_ADMIN_TOKEN=REPLACE_WITH_A_LONG_RANDOM_TOKEN
+GATEWAY_ADMIN_TOKEN=$(openssl rand -hex 32)
 GATEWAY_DOCKER_ENABLED=false
 GATEWAY_AZURE_ENABLED=false
+EOF
 ```
 
 Start the container:
 
 ```sh
-chmod 600 gateway.env
 docker volume create caddy-reverse-proxy-data
 docker run --detach \
   --name caddy-reverse-proxy \
@@ -56,7 +58,7 @@ docker run --detach \
   pczhao1210/caddy-reverse-proxy:latest
 ```
 
-Open `http://127.0.0.1:8080` and sign in with your token. For a remote host, use an SSH tunnel from your workstation:
+Open `http://127.0.0.1:8080` and sign in with the `GATEWAY_ADMIN_TOKEN` value from `gateway.env`. For a remote host, use an SSH tunnel from your workstation:
 
 ```sh
 ssh -N -L 8080:127.0.0.1:8080 user@gateway-host

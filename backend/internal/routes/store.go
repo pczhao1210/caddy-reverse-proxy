@@ -278,6 +278,9 @@ func validate(route model.RouteConfig) error {
 	if err := validateRouteHost(host); err != nil {
 		return err
 	}
+	if err := validateExposure(route.Exposure); err != nil {
+		return err
+	}
 	if len(route.Upstreams) == 0 {
 		return fmt.Errorf("at least one upstream is required")
 	}
@@ -306,6 +309,17 @@ func validate(route model.RouteConfig) error {
 		return err
 	}
 	return nil
+}
+
+// An empty exposure keeps the historical public default; any other unknown
+// value is rejected so a typo cannot silently publish a route.
+func validateExposure(exposure string) error {
+	switch strings.ToLower(strings.TrimSpace(exposure)) {
+	case "", "public", "internal", "protected":
+		return nil
+	default:
+		return fmt.Errorf("exposure %q must be public, internal, or protected", strings.TrimSpace(exposure))
+	}
 }
 
 func validateRouteSecurity(security model.RouteSecurityConfig) error {
@@ -358,6 +372,12 @@ func validateIPRanges(field string, ranges []string) error {
 		}
 	}
 	return nil
+}
+
+// ValidateHost reports whether host is a fully qualified DNS name with at most
+// one left-most wildcard label.
+func ValidateHost(host string) error {
+	return validateRouteHost(strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), "."))
 }
 
 func validateRouteHost(host string) error {
@@ -417,9 +437,12 @@ func normalize(route *model.RouteConfig) {
 	case "protected":
 		route.Public = true
 		route.Protected = true
-	default:
-		route.Exposure = "public"
+	case "public":
 		route.Public = true
+		route.Protected = false
+	default:
+		// Unknown values fail closed; validate rejects them.
+		route.Public = false
 		route.Protected = false
 	}
 }

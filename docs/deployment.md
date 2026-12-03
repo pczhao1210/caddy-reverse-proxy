@@ -13,7 +13,7 @@ No Azure Load Balancer or NAT Gateway is required. The VM public IP handles inbo
 
 ## Common preparation
 
-The [2026-10-30 source upgrade](operations.md#dependency-upgrade-and-configuration-fixes-2026-10-30) has not been published to `latest`. For the production socket-proxy Compose profile, build the patched companion on a development machine for the target architecture and preload it on the VM; see [controlled companion builds](operations.md#controlled-companion-builds). That profile will neither build nor pull the proxy automatically.
+The current `latest` was built from the [2026-10-30 baseline](operations.md#dependency-upgrade-and-configuration-fixes-2026-10-30). The [2026-12-03 security hardening and dependency refresh](operations.md#security-hardening-and-dependency-refresh-2026-12-03) has not been published; review its breaking changes and migration steps before deploying a build from this source. For the production socket-proxy Compose profile, build the patched companion on a development machine for the target architecture and preload it on the VM; see [controlled companion builds](operations.md#controlled-companion-builds). That profile will neither build nor pull the proxy automatically.
 
 The public image is ready to use:
 
@@ -21,15 +21,15 @@ The public image is ready to use:
 docker pull pczhao1210/caddy-reverse-proxy:latest
 ```
 
-The published digest is `sha256:0e75a5bbeccb3b9354516e757bb805803a501cf6cca03988028e03030aa94c52`. For an immutable deployment, use `pczhao1210/caddy-reverse-proxy@sha256:0e75a5bbeccb3b9354516e757bb805803a501cf6cca03988028e03030aa94c52`.
+On 2026-12-03, `latest` resolved to `sha256:47e06850ff871b9af80cb6e031c9073c3f1535808e651097b01387a80858d892`. For an immutable deployment, re-resolve the current digest with `docker buildx imagetools inspect pczhao1210/caddy-reverse-proxy:latest` and pin `pczhao1210/caddy-reverse-proxy@<digest>`.
 
 Production requirements:
 
 - Point every public hostname at the static ingress IP.
 - Expose TCP 80 and 443 for HTTP redirects, ACME HTTP-01, and HTTPS.
 - Persist all of `/data`, including routes, audit logs, and Caddy certificates.
-- Replace `change-me` with a strong random management token.
-- Never expose port 8080 or the Caddy Admin API at `127.0.0.1:2019` to the internet.
+- Replace `change-me` with a strong random management token: 32–512 characters from `A-Z a-z 0-9 . _ ~ -` (enforced from the 2026-12-03 source).
+- Never expose port 8080 or the Caddy Admin API to the internet. The 2026-12-03 source uses a `0600` Unix socket under the state directory by default; older images and explicit `http://` settings use loopback `127.0.0.1:2019`.
 
 ## Standalone Azure VM
 

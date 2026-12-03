@@ -1,3 +1,5 @@
+name: caddy-reverse-proxy-socket-proxy-sample
+
 services:
   platform:
     build:
@@ -13,7 +15,7 @@ services:
     environment:
       GATEWAY_PROFILE: ${GATEWAY_PROFILE:-vm}
       GATEWAY_DEPLOYMENT_MODE: ${GATEWAY_DEPLOYMENT_MODE:-container-socket}
-      GATEWAY_ADMIN_TOKEN: ${GATEWAY_ADMIN_TOKEN:-change-me}
+      GATEWAY_ADMIN_TOKEN: ${GATEWAY_ADMIN_TOKEN:?set GATEWAY_ADMIN_TOKEN to 32+ random characters from A-Z a-z 0-9 . _ ~ -}
       GATEWAY_ADMIN_TOKENS: ${GATEWAY_ADMIN_TOKENS:-}
       GATEWAY_AUTH_REQUIRED: ${GATEWAY_AUTH_REQUIRED:-true}
       GATEWAY_PROTECTED_ALLOW_BEARER: ${GATEWAY_PROTECTED_ALLOW_BEARER:-true}
@@ -65,12 +67,13 @@ services:
       start_period: 5s
     networks:
       - gateway
+      - gateway-control
 
   docker-socket-proxy:
     build:
       context: ../..
       dockerfile: deploy/vm/Dockerfile.socket-proxy
-    image: ${SOCKET_PROXY_IMAGE:-caddy-reverse-proxy-socket-proxy:0.5.0-haproxy3.4.7}
+    image: ${SOCKET_PROXY_IMAGE:-caddy-reverse-proxy-socket-proxy:0.5.0-haproxy3.4.9}
     environment:
       CONTAINERS: 1
       INFO: 1
@@ -79,13 +82,13 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     networks:
-      - gateway
+      - gateway-control
 
   httpbin:
     build:
       context: ../..
       dockerfile: deploy/vm/Dockerfile.httpbin
-    image: ${HTTPBIN_IMAGE:-caddy-reverse-proxy-httpbin:2.26.0-go1.27.3}
+    image: ${HTTPBIN_IMAGE:-caddy-reverse-proxy-httpbin:2.26.0-go1.27.4}
     labels:
       caddy.enable: "true"
       caddy.host: "httpbin.localhost"
@@ -99,6 +102,8 @@ services:
 networks:
   gateway:
     name: ai-docker-farm-gateway
+  gateway-control:
+    internal: true
 
 volumes:
   gateway-data:

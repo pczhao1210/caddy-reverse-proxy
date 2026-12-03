@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"net/http"
 	"strings"
 
@@ -14,8 +13,7 @@ func (s *Server) handleListeners(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"listeners": s.store.Listeners()})
 	case http.MethodPost:
 		var listener model.Listener
-		if err := json.NewDecoder(r.Body).Decode(&listener); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
+		if !decodeJSONBody(w, r, &listener) {
 			return
 		}
 		created, err := s.store.AddListener(listener)
@@ -40,8 +38,7 @@ func (s *Server) handleListenerByID(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPut:
 		var listener model.Listener
-		if err := json.NewDecoder(r.Body).Decode(&listener); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
+		if !decodeJSONBody(w, r, &listener) {
 			return
 		}
 		listener.ID = id
@@ -72,8 +69,7 @@ func (s *Server) handleBackendPools(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"backendPools": s.store.BackendPools()})
 	case http.MethodPost:
 		var pool model.BackendPool
-		if err := json.NewDecoder(r.Body).Decode(&pool); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
+		if !decodeJSONBody(w, r, &pool) {
 			return
 		}
 		created, err := s.store.AddBackendPool(pool)
@@ -98,8 +94,7 @@ func (s *Server) handleBackendPoolByID(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPut:
 		var pool model.BackendPool
-		if err := json.NewDecoder(r.Body).Decode(&pool); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
+		if !decodeJSONBody(w, r, &pool) {
 			return
 		}
 		pool.ID = id
@@ -130,8 +125,7 @@ func (s *Server) handleRoutingRules(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"routingRules": s.store.RoutingRules()})
 	case http.MethodPost:
 		var rule model.RoutingRule
-		if err := json.NewDecoder(r.Body).Decode(&rule); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
+		if !decodeJSONBody(w, r, &rule) {
 			return
 		}
 		created, err := s.store.AddRoutingRule(rule)
@@ -156,8 +150,7 @@ func (s *Server) handleRoutingRuleByID(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPut:
 		var rule model.RoutingRule
-		if err := json.NewDecoder(r.Body).Decode(&rule); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
+		if !decodeJSONBody(w, r, &rule) {
 			return
 		}
 		rule.ID = id

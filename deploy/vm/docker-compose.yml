@@ -1,3 +1,5 @@
+name: caddy-reverse-proxy-sample
+
 services:
   platform:
     build:
@@ -11,7 +13,7 @@ services:
     environment:
       GATEWAY_PROFILE: ${GATEWAY_PROFILE:-vm}
       GATEWAY_DEPLOYMENT_MODE: ${GATEWAY_DEPLOYMENT_MODE:-container-socket}
-      GATEWAY_ADMIN_TOKEN: ${GATEWAY_ADMIN_TOKEN:-change-me}
+      GATEWAY_ADMIN_TOKEN: ${GATEWAY_ADMIN_TOKEN:?set GATEWAY_ADMIN_TOKEN to 32+ random characters from A-Z a-z 0-9 . _ ~ -}
       GATEWAY_ADMIN_TOKENS: ${GATEWAY_ADMIN_TOKENS:-}
       GATEWAY_AUTH_REQUIRED: ${GATEWAY_AUTH_REQUIRED:-true}
       GATEWAY_PROTECTED_ALLOW_BEARER: ${GATEWAY_PROTECTED_ALLOW_BEARER:-true}
@@ -70,7 +72,7 @@ services:
     build:
       context: ../..
       dockerfile: deploy/vm/Dockerfile.httpbin
-    image: ${HTTPBIN_IMAGE:-caddy-reverse-proxy-httpbin:2.26.0-go1.27.3}
+    image: ${HTTPBIN_IMAGE:-caddy-reverse-proxy-httpbin:2.26.0-go1.27.4}
     labels:
       caddy.enable: "true"
       caddy.host: "httpbin.localhost"

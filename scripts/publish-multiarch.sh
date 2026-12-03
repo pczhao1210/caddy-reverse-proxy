@@ -103,10 +103,12 @@ for architecture in amd64 arm64; do
   docker image inspect "$reference" --format '{{json .}}' >"$work/image.json"
   jq -e --arg architecture "$architecture" '.Architecture == $architecture and .Os == "linux"' "$work/image.json" >/dev/null || fail "Image config does not match $platform."
   sh "$root/scripts/scan-image.sh" "$reference" "$work/security-$architecture" || fail "$platform evidence-bound vulnerability scan failed; target tag was not promoted."
+  GATEWAY_ADMIN_TOKEN=multiarch-smoke-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+  export GATEWAY_ADMIN_TOKEN
   if ! container=$(docker run -d --platform "$platform" --label io.caddy-reverse-proxy.test=multiarch \
     --security-opt no-new-privileges:true --tmpfs /data:rw,nosuid,nodev,size=64m \
     -p 127.0.0.1::8080 -e GATEWAY_DOCKER_ENABLED=false -e GATEWAY_AZURE_ENABLED=false \
-    -e GATEWAY_AUTH_REQUIRED=true -e GATEWAY_ADMIN_TOKEN=multiarch-smoke-only "$reference"); then
+    -e GATEWAY_AUTH_REQUIRED=true -e GATEWAY_ADMIN_TOKEN "$reference"); then
     fail "$platform candidate could not start; check Docker and native/binfmt execution support."
   fi
   if ! docker container inspect "$container" --format '{{json .State}}' >"$work/runtime-state.json"; then
@@ -132,7 +134,7 @@ for architecture in amd64 arm64; do
   if ! docker exec "$container" caddy version >"$work/caddy-version"; then
     runtime_failure "Cannot execute Caddy in the $platform candidate."
   fi
-  grep -q '^v2[.]11[.]7 ' "$work/caddy-version" || runtime_failure "Unexpected Caddy version in the $platform candidate."
+  grep -q '^v2[.]11[.]9 ' "$work/caddy-version" || runtime_failure "Unexpected Caddy version in the $platform candidate."
   if ! docker exec "$container" caddy list-modules >"$work/caddy-modules"; then
     runtime_failure "Cannot inspect Caddy modules in the $platform candidate."
   fi
@@ -149,7 +151,7 @@ for architecture in amd64 arm64; do
   code=$(curl --noproxy '*' --silent --show-error --max-time 5 --output /dev/null --write-out '%{http_code}' "$base/api/status")
   [ "$code" = 401 ] || fail "$platform accepted an unauthenticated management request ($code)."
   curl --noproxy '*' --silent --show-error --fail --max-time 5 \
-    --header 'Authorization: Bearer multiarch-smoke-only' --output "$work/status.json" "$base/api/status"
+    --header "Authorization: Bearer $GATEWAY_ADMIN_TOKEN" --output "$work/status.json" "$base/api/status"
   jq -e 'type == "object"' "$work/status.json" >/dev/null
   docker rm -f -v "$container" >/dev/null
   container=

@@ -21,7 +21,7 @@ The platform is intentionally packaged as one gateway image. The control plane o
 ## Runtime components
 
 - Gateway process: starts the API server, reconcile loop, and Caddy runtime.
-- Caddy runtime: required child process that listens on the default 80/443 endpoints plus configured listener ports and receives generated config over a localhost-only admin endpoint. Startup or unexpected runtime failure terminates the container for orchestrator restart.
+- Caddy runtime: required child process that listens on the default 80/443 endpoints plus configured listener ports and receives generated config over a local admin endpoint: by default a `0600` Unix socket under the platform state directory, with Caddy config autosave disabled. Startup or unexpected runtime failure terminates the container for orchestrator restart.
 - Route sources: persisted listeners, backend pools, and routing rules, plus optional Docker discovery for co-located workloads.
 - Reconciler: serializes rendering, Caddy loading, and applied-revision commits. Startup/background runs use applied resources; manual Apply captures desired resources. Health and separately serialized Azure operations run outside the commit lock with cancellation and generation-checked status publication.
 - Request security baseline: emits native Caddy matchers and handlers before each proxy for body-size limits, denied methods and paths, and direct-client IP/CIDR policy.

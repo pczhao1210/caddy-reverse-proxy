@@ -11,14 +11,16 @@ Smallstep Certificates v0.30.2
 https://github.com/smallstep/certificates/tree/v0.30.2
 Go module checksum: h1:1G3xBi8sJ740iA1mMPW2Svv7EIZKJ4Zf/iQtA5QlN0Y=
 
-Local modifications select go-jose v4.1.6 instead of the PR's v4.1.4.
+Local modifications select go-jose v4.1.9 instead of the PR's v4.1.4.
 They retain the old all-audience validation and JWT builder interfaces,
 adapt non-embedding XEdDSA signing through the supported opaque API, and
 update the associated tests. No go-jose validation is disabled. Invalid
 Ed25519 public/private pairs and undersized HMAC keys remain rejected.
 Encryption tests use round trips rather than the removed RandReader API.
 ACME EAB tests use valid-length synthetic HMAC keys without relaxing the
-production key-size requirement.
+production key-size requirement. The OIDC malformed-token test expects
+go-jose's generic invalid-protected-header error; the token is still
+rejected.
 
 The patches include local modifications and are not an upstream release.
 The accompanying LICENSE applies to these derived patches and additions.

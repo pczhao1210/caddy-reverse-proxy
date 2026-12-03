@@ -150,8 +150,7 @@ func ParseConfigurationBundle(data []byte) (ConfigurationBundle, error) {
 }
 
 func writeConfigurationBundleEntry(archive *zip.Writer, name string, value any, modifiedAt time.Time) error {
-	header := &zip.FileHeader{Name: name, Method: zip.Deflate}
-	header.SetModTime(modifiedAt.UTC())
+	header := &zip.FileHeader{Name: name, Method: zip.Deflate, Modified: modifiedAt.UTC()}
 	entry, err := archive.CreateHeader(header)
 	if err != nil {
 		return fmt.Errorf("create configuration archive entry %q: %w", name, err)

@@ -72,6 +72,7 @@ const messages = {
     'actions.continue': 'Continue',
     'actions.delete': 'Delete',
     'actions.cancel': 'Cancel',
+    'actions.discardChanges': 'Discard changes',
     'actions.confirmDelete': 'Delete',
     'actions.bind': 'Bind',
     'actions.useSuggestedRoute': 'Use Suggested Route',
@@ -210,6 +211,7 @@ const messages = {
     'forms.deploymentMode': 'Deployment mode after restart',
     'forms.adminTokenNew': 'New admin token',
     'forms.adminTokenHint': 'Leave blank to keep the current token. Saving a new value immediately invalidates the old login token.',
+    'forms.adminTokenPolicy': 'Use 32–512 characters from A–Z a–z 0–9 . _ ~ -',
     'forms.azureEnabled': 'Enable Azure reconciliation',
     'forms.azureManageDns': 'Manage Azure DNS A records',
     'forms.azureManageNsg': 'Manage the NSG listener rule',
@@ -245,6 +247,7 @@ const messages = {
     'status.runtimeOnly': 'Runtime',
     'status.persisted': 'Persisted',
     'status.editing': 'Editing',
+    'status.unsavedChanges': 'Unsaved changes',
     'status.restartRequired': 'Restart required',
     'status.activeDeployment': 'Currently active: {deployment}',
     'status.granted': 'Granted',
@@ -378,6 +381,8 @@ const messages = {
     'msg.caddyNotLoaded': 'Caddy did not load the generated configuration',
     'msg.confirmDeleteRoute': 'Delete the saved route for {host}?',
     'msg.invalidAdminToken': 'The admin token is invalid',
+    'msg.invalidAdminTokenFormat': 'The new admin token must be 32–512 characters from A–Z a–z 0–9 . _ ~ -',
+    'msg.invalidMaxRequestBody': 'Maximum request body must be a number of MiB that is 0 or greater (0 disables the limit)',
     'msg.selectContainerPort': 'Select an upstream port before binding',
     'msg.wildcardRequiresDNS': 'Wildcard certificate subjects require a DNS challenge provider',
     'msg.customCARequired': 'Custom ACME issuer requires a CA directory URL',
@@ -399,6 +404,9 @@ const messages = {
     'msg.bindPublishedPort': 'This container is not on a gateway network. Add an explicit route to {upstream}, or attach it to one of the gateway networks: {networks}.',
     'msg.bindBridgeUnreachable': 'This container is only on Docker bridge and is not directly reachable from the gateway. Attach it to one of the gateway networks: {networks}.',
     'msg.bindNetworkUnreachable': 'This container does not share a network with the gateway. Attach it to one of the gateway networks: {networks}.',
+    'msg.bindPolicyOtherPort': 'This container does not share a network with the gateway. The suggested upstream was calculated for port {port} only; for the selected port, add an explicit route to a reachable address or attach the container to one of the gateway networks: {networks}.',
+    'msg.routeWarningGatewayUnknown': 'Automatic route skipped: the gateway container could not be identified',
+    'msg.routeWarningInvalidLabels': 'Automatic route skipped: no reachable shared-network address or invalid routing labels',
     'msg.routePrefilled': 'Listener, backend pool, and routing rule forms populated from the suggestion',
     'msg.noPublicRoutesAzure': 'no public routes require Azure reconciliation',
     'msg.managedDnsNoRelativeName': 'managed DNS record without a relative name was skipped',
@@ -452,6 +460,7 @@ const messages = {
     'logs.source': 'Source',
     'logs.message': 'Message',
     'logs.fields': 'Details',
+    'logs.loading': 'Loading logs…',
     'logs.searchPlaceholder': 'Message, source, or details',
     'certificates.storage': 'Caddy storage',
     'certificates.scannedAt': 'Scanned',
@@ -528,6 +537,7 @@ const messages = {
     'actions.continue': '继续',
     'actions.delete': '删除',
     'actions.cancel': '取消',
+    'actions.discardChanges': '放弃改动',
     'actions.confirmDelete': '删除',
     'actions.bind': '绑定',
     'actions.useSuggestedRoute': '使用建议路由',
@@ -666,6 +676,7 @@ const messages = {
     'forms.deploymentMode': '重启后的部署方式',
     'forms.adminTokenNew': '新管理员令牌',
     'forms.adminTokenHint': '留空表示保持当前令牌；保存新值后，旧登录令牌会立即失效。',
+    'forms.adminTokenPolicy': '长度为 32–512 个字符，只能使用 A–Z a–z 0–9 . _ ~ -',
     'forms.azureEnabled': '启用 Azure 协调',
     'forms.azureManageDns': '管理 Azure DNS A 记录',
     'forms.azureManageNsg': '管理 NSG 监听规则',
@@ -701,6 +712,7 @@ const messages = {
     'status.runtimeOnly': '运行时',
     'status.persisted': '已持久化',
     'status.editing': '正在编辑',
+    'status.unsavedChanges': '有未保存的改动',
     'status.restartRequired': '需要重启',
     'status.activeDeployment': '当前生效：{deployment}',
     'status.granted': '已授权',
@@ -834,6 +846,8 @@ const messages = {
     'msg.caddyNotLoaded': 'Caddy 未加载生成的配置',
     'msg.confirmDeleteRoute': '确定删除 {host} 的已保存路由吗？',
     'msg.invalidAdminToken': '管理员令牌无效',
+    'msg.invalidAdminTokenFormat': '新管理员令牌长度须为 32–512 个字符，且只能使用 A–Z a–z 0–9 . _ ~ -',
+    'msg.invalidMaxRequestBody': '最大请求体必须是大于或等于 0 的 MiB 数值（0 表示不限制）',
     'msg.selectContainerPort': '绑定前请选择上游端口',
     'msg.wildcardRequiresDNS': '通配符证书域名需要 DNS Challenge 提供商',
     'msg.customCARequired': '自定义 ACME 签发器需要 CA Directory URL',
@@ -855,6 +869,9 @@ const messages = {
     'msg.bindPublishedPort': '该容器不在 gateway 可直达的网络中。请添加显式路由到 {upstream}，或把容器加入以下 gateway 网络之一：{networks}。',
     'msg.bindBridgeUnreachable': '该容器只在 Docker bridge 上，gateway 不能直接访问。请把它加入以下 gateway 网络之一：{networks}。',
     'msg.bindNetworkUnreachable': '该容器与 gateway 没有共享网络。请把它加入以下 gateway 网络之一：{networks}。',
+    'msg.bindPolicyOtherPort': '该容器与 gateway 没有共享网络。建议的上游仅针对端口 {port} 计算；对于当前所选端口，请添加指向可达地址的显式路由，或把容器加入以下 gateway 网络之一：{networks}。',
+    'msg.routeWarningGatewayUnknown': '已跳过自动路由：无法识别 gateway 容器',
+    'msg.routeWarningInvalidLabels': '已跳过自动路由：没有可达的共享网络地址，或路由标签无效',
     'msg.routePrefilled': '已根据建议填入监听器、后端池和路由规则表单',
     'msg.noPublicRoutesAzure': '没有公网路由需要 Azure 协调',
     'msg.managedDnsNoRelativeName': '已跳过缺少相对名称的托管 DNS 记录',
@@ -908,6 +925,7 @@ const messages = {
     'logs.source': '来源',
     'logs.message': '消息',
     'logs.fields': '详情',
+    'logs.loading': '正在加载日志…',
     'logs.searchPlaceholder': '消息、来源或详情',
     'certificates.storage': 'Caddy 存储目录',
     'certificates.scannedAt': '扫描时间',
@@ -980,6 +998,8 @@ const backendMessageKeys = new Map([
   ['managed DNS record without a relative name was skipped', 'msg.managedDnsNoRelativeName'],
   ['NSG priority and source-prefix policy', 'msg.nsgSourcePolicy'],
   ['the gateway container cannot be bound as an upstream', 'msg.gatewayCannotBind'],
+  ['automatic route skipped: gateway container could not be identified', 'msg.routeWarningGatewayUnknown'],
+  ['automatic route skipped: no reachable shared-network address or invalid routing labels', 'msg.routeWarningInvalidLabels'],
   ['upstream scheme must be http or https', 'msg.invalidUpstreamScheme'],
   ['protected routes require at least one token header policy', 'msg.protectedPolicyRequired'],
   ['apply the imported configuration before changing settings or certificate policy', 'msg.applyImportedFirst']
@@ -998,6 +1018,8 @@ document.addEventListener('alpine:init', () => {
     isRefreshing: false,
     isActing: false,
     certificateDirty: false,
+    securityDirty: false,
+    systemDirty: false,
     settings: null,
     azurePermissionCheck: null,
     securityForm: emptySecurityForm(),
@@ -1017,6 +1039,7 @@ document.addEventListener('alpine:init', () => {
     certificateToArchive: null,
     logEntries: [],
     logsLoaded: false,
+    logsLoading: false,
     logLevel: 'all',
     logSource: 'routing',
     logQuery: '',
@@ -1065,9 +1088,7 @@ document.addEventListener('alpine:init', () => {
         this.closeLogin();
         await this.refreshAll({ forceCertificate: true });
       } catch (error) {
-        this.token = '';
-        localStorage.removeItem('gatewayToken');
-        this.loginError = error.status === 401 ? this.t('msg.invalidAdminToken') : this.translateBackendText(error.message);
+        this.clearSession(error.status === 401 ? this.t('msg.invalidAdminToken') : this.translateBackendText(error.message));
       } finally {
         this.isActing = false;
       }
@@ -1092,6 +1113,8 @@ document.addEventListener('alpine:init', () => {
       this.securityForm = emptySecurityForm();
       this.systemForm = emptySystemForm();
       this.certificateDirty = false;
+      this.securityDirty = false;
+      this.systemDirty = false;
       this.routeSection = 'routingRules';
       this.listenerForm = emptyListenerForm();
       this.backendPoolForm = emptyBackendPoolForm();
@@ -1103,6 +1126,13 @@ document.addEventListener('alpine:init', () => {
       this.lastUpdated = null;
       this.activeView = 'dashboard';
       this.clearMessages();
+      this.openLogin();
+    },
+
+    clearSession(message = this.t('msg.invalidAdminToken')) {
+      this.token = '';
+      localStorage.removeItem('gatewayToken');
+      this.loginError = message;
       this.openLogin();
     },
 
@@ -1143,7 +1173,8 @@ document.addEventListener('alpine:init', () => {
           errors.push(certificateResult.reason);
         }
         if (settingsResult.status === 'fulfilled') {
-          this.setSettingsForms(settingsResult.value);
+          const force = Boolean(options.forceSettings);
+          this.setSettingsForms(settingsResult.value, { security: force, system: force });
         } else {
           errors.push(settingsResult.reason);
         }
@@ -1151,10 +1182,7 @@ document.addEventListener('alpine:init', () => {
         if (errors.length > 0) {
           const authError = errors.find((error) => error.status === 401);
           if (authError) {
-            this.token = '';
-            localStorage.removeItem('gatewayToken');
-            this.loginError = this.t('msg.invalidAdminToken');
-            this.openLogin();
+            this.clearSession();
           } else {
             this.showAlert(errors.map((error) => this.translateBackendText(error.message)).join('; '));
           }
@@ -1402,12 +1430,12 @@ document.addEventListener('alpine:init', () => {
     async saveCertificate(successKey = 'msg.certificateSaved') {
       if (this.certificateForm.issuer === 'custom' && !this.certificateForm.caDirectory) {
         this.showAlert(this.t('msg.customCARequired'));
-        return;
+        return false;
       }
       const subjects = this.certificateForm.subjectsText.split(/[\s,]+/).filter(Boolean);
       if (subjects.some((subject) => subject.startsWith('*.')) && !this.certificateForm.dnsProvider) {
         this.showAlert(this.t('msg.wildcardRequiresDNS'));
-        return;
+        return false;
       }
       const payload = {
         issuer: this.certificateForm.issuer,
@@ -1428,7 +1456,7 @@ document.addEventListener('alpine:init', () => {
           }
         }
       };
-      await this.runAction(async () => {
+      return this.runAction(async () => {
         const result = await this.api('/api/certificate', { method: 'PUT', body: JSON.stringify(payload) });
         this.setCertificateForm(result.certificate);
         await this.refreshAll({ forceCertificate: true });
@@ -1451,8 +1479,10 @@ document.addEventListener('alpine:init', () => {
         this.showAlert(this.t('msg.unsavedCertificate'));
         return;
       }
+      const previousRatio = this.certificateForm.renewalWindowRatio;
       this.certificateForm.renewalWindowRatio = 0.5;
-      await this.saveCertificate('msg.earlyRenewalEnabled');
+      const saved = await this.saveCertificate('msg.earlyRenewalEnabled');
+      if (!saved) this.certificateForm.renewalWindowRatio = previousRatio;
     },
 
     async refreshCertificate() {
@@ -1469,10 +1499,15 @@ document.addEventListener('alpine:init', () => {
     },
 
     async saveSecuritySettings() {
+      const maxRequestBodyBytes = mebibytesToBytes(this.securityForm.maxRequestBodyMiB);
+      if (maxRequestBodyBytes === null) {
+        this.showAlert(this.t('msg.invalidMaxRequestBody'));
+        return;
+      }
       const payload = {
         security: {
           enabled: Boolean(this.securityForm.enabled),
-          maxRequestBodyBytes: Math.max(0, Number(this.securityForm.maxRequestBodyMiB) || 0) * 1024 * 1024,
+          maxRequestBodyBytes,
           deniedMethods: parseList(this.securityForm.deniedMethodsText).map((value) => value.toUpperCase()),
           deniedPathPrefixes: parseList(this.securityForm.deniedPathsText),
           allowedCidrs: parseList(this.securityForm.allowedCidrsText),
@@ -1486,7 +1521,7 @@ document.addEventListener('alpine:init', () => {
       };
       await this.runAction(async () => {
         const result = await this.api('/api/settings/security', { method: 'PUT', body: JSON.stringify(payload) });
-        this.setSettingsForms(result.settings);
+        this.setSettingsForms(result.settings, { security: true });
         await this.refreshAll();
         this.showReconcileOutcome(result.reconcile, 'msg.securitySaved', 'msg.securitySaveFailed');
       });
@@ -1521,6 +1556,10 @@ document.addEventListener('alpine:init', () => {
 
     async saveSystemSettings() {
       const newToken = this.systemForm.adminToken.trim();
+      if (newToken && !validAdminToken(newToken)) {
+        this.showAlert(this.t('msg.invalidAdminTokenFormat'));
+        return;
+      }
       const payload = {
         deploymentMode: this.systemForm.deploymentMode,
         adminToken: newToken,
@@ -1533,7 +1572,7 @@ document.addEventListener('alpine:init', () => {
           this.loginToken = newToken;
           localStorage.setItem('gatewayToken', newToken);
         }
-        this.setSettingsForms(result.settings);
+        this.setSettingsForms(result.settings, { system: true });
         await this.refreshAll();
         const reconcileError = result.reconcile ? this.reconcileError(result.reconcile) : '';
         if (reconcileError) {
@@ -1592,7 +1631,7 @@ document.addEventListener('alpine:init', () => {
         this.configurationImportResult = result;
         this.configurationFileName = '';
         this.$refs.configurationImportInput.value = '';
-        await this.refreshAll({ forceCertificate: true });
+        await this.refreshAll({ forceCertificate: true, forceSettings: true });
         this.showNotice(this.format('msg.configurationImported', {
           listeners: result.listeners,
           pools: result.backendPools,
@@ -1602,16 +1641,19 @@ document.addEventListener('alpine:init', () => {
       });
     },
 
-    setSettingsForms(settings) {
+    setSettingsForms(settings, force = {}) {
       const source = settings || {};
+      this.settings = source;
+      if (!this.securityDirty || force.security) this.setSecurityForm(source);
+      if (!this.systemDirty || force.system) this.setSystemForm(source);
+    },
+
+    setSecurityForm(source) {
       const security = source.security || {};
       const protectedRoutes = source.protectedRoutes || {};
-      const azure = source.azure || {};
-      this.settings = source;
-      this.azurePermissionCheck = null;
       this.securityForm = {
         enabled: Boolean(security.enabled),
-        maxRequestBodyMiB: (Number(security.maxRequestBodyBytes) || 0) / (1024 * 1024),
+        maxRequestBodyMiB: bytesToMebibytes(security.maxRequestBodyBytes),
         deniedMethodsText: (security.deniedMethods || []).join('\n'),
         deniedPathsText: (security.deniedPathPrefixes || []).join('\n'),
         allowedCidrsText: (security.allowedCidrs || []).join('\n'),
@@ -1620,6 +1662,12 @@ document.addEventListener('alpine:init', () => {
         allowBearerToken: Boolean(protectedRoutes.allowBearerToken),
         allowAdminTokenHeader: Boolean(protectedRoutes.allowAdminTokenHeader)
       };
+      this.securityDirty = false;
+    },
+
+    setSystemForm(source) {
+      const azure = source.azure || {};
+      this.azurePermissionCheck = null;
       this.systemForm = {
         deploymentMode: source.deploymentMode || this.status?.deploymentMode || 'container-socket',
         adminToken: '',
@@ -1635,6 +1683,29 @@ document.addEventListener('alpine:init', () => {
         azureNSGPriority: Number(azure.nsgPriority) || 120,
         azureNSGSourcesText: (azure.nsgSourceAddressPrefixes || ['*']).join('\n')
       };
+      this.systemDirty = false;
+    },
+
+    markSecurityDirty() {
+      this.securityDirty = true;
+    },
+
+    markSystemDirty() {
+      this.systemDirty = true;
+    },
+
+    discardSecurityChanges() {
+      this.clearMessages();
+      if (this.settings) this.setSecurityForm(this.settings);
+      else this.securityForm = emptySecurityForm();
+      this.securityDirty = false;
+    },
+
+    discardSystemChanges() {
+      this.clearMessages();
+      if (this.settings) this.setSystemForm(this.settings);
+      else this.systemForm = emptySystemForm();
+      this.systemDirty = false;
     },
 
     activeDeploymentText() {
@@ -1669,22 +1740,23 @@ document.addEventListener('alpine:init', () => {
     },
 
     async runAction(action) {
-      if (this.isActing) return;
+      if (this.isActing) return false;
       this.isActing = true;
       try {
         this.clearMessages();
         await action();
+        return true;
       } catch (error) {
-        this.showAlert(error.message);
-        if (error.status === 401) {
-          this.token = '';
-          localStorage.removeItem('gatewayToken');
-          this.loginError = this.t('msg.invalidAdminToken');
-          this.openLogin();
-        }
+        this.handleActionError(error);
+        return false;
       } finally {
         this.isActing = false;
       }
+    },
+
+    handleActionError(error) {
+      this.showAlert(error.message);
+      if (error.status === 401) this.clearSession();
     },
 
     async api(path, options = {}) {
@@ -1859,12 +1931,22 @@ document.addEventListener('alpine:init', () => {
       return container.bindPolicy || { canBind: true, mode: 'unknown', gatewayNetworks: [] };
     },
 
+    bindPolicyPort(container) {
+      const policy = this.bindPolicy(container);
+      return Number(policy.port) || Number(this.tcpPorts(container)[0]?.privatePort) || 0;
+    },
+
+    bindPolicyMatchesSelectedPort(container) {
+      const selected = Number(this.bindForms[container.id]?.port) || 0;
+      return selected > 0 && selected === this.bindPolicyPort(container);
+    },
+
     canBindContainer(container) {
       return this.bindPolicy(container).canBind !== false && Number(this.bindForms[container.id]?.port) > 0;
     },
 
     canUseSuggestedRoute(container) {
-      return Boolean(this.bindPolicy(container).suggestedUpstream);
+      return Boolean(this.bindPolicy(container).suggestedUpstream) && this.bindPolicyMatchesSelectedPort(container);
     },
 
     onBindPortChanged(container) {
@@ -1877,6 +1959,9 @@ document.addEventListener('alpine:init', () => {
       const policy = this.bindPolicy(container);
       const gatewayNetworks = this.listText(policy.gatewayNetworks || []);
       const loopback = 'http://127.0.0.1:' + this.bindForms[container.id].port;
+      if (policy.suggestedUpstream && !this.bindPolicyMatchesSelectedPort(container)) {
+        return this.format('msg.bindPolicyOtherPort', { port: this.bindPolicyPort(container), networks: gatewayNetworks || '-' });
+      }
       switch (policy.mode) {
         case 'host-network':
           return this.format('msg.bindHostNetwork', { upstream: policy.suggestedUpstream, loopback });
@@ -1895,7 +1980,7 @@ document.addEventListener('alpine:init', () => {
 
     useSuggestedRoute(container) {
       const policy = this.bindPolicy(container);
-      if (!policy.suggestedUpstream) return;
+      if (!policy.suggestedUpstream || !this.bindPolicyMatchesSelectedPort(container)) return;
       const form = this.bindForms[container.id];
       let upstream;
       try {
@@ -2023,7 +2108,10 @@ document.addEventListener('alpine:init', () => {
     },
 
     async refreshLogs(showMessage = true) {
-      await this.runAction(async () => {
+      if (this.logsLoading) return;
+      this.logsLoading = true;
+      try {
+        if (showMessage) this.clearMessages();
         const [runtime, audit] = await Promise.all([
           this.api('/api/logs?limit=500'),
           this.api('/api/audit?limit=200')
@@ -2040,7 +2128,11 @@ document.addEventListener('alpine:init', () => {
         this.logsLoaded = true;
         this.lastUpdated = new Date();
         if (showMessage) this.showNotice(this.t('msg.logsRefreshed'));
-      });
+      } catch (error) {
+        this.handleActionError(error);
+      } finally {
+        this.logsLoading = false;
+      }
     },
 
     logSources() {
@@ -2122,7 +2214,7 @@ document.addEventListener('alpine:init', () => {
       if (!this.status) return [];
       const actions = [];
       const reconcile = this.lastReconcile();
-      if (reconcile.finishedAt && (reconcile.error || reconcile.azure?.error || !reconcile.caddyLoaded)) {
+      if (!this.isUnsetTime(reconcile.finishedAt) && (reconcile.error || reconcile.azure?.error || !reconcile.caddyLoaded)) {
         actions.push({ text: this.t('dashboard.reconcileIssue'), label: this.t('actions.retryReconcile'), command: 'reconcile', tone: 'warn' });
       }
       if (this.routes().length === 0) {
@@ -2171,7 +2263,7 @@ document.addEventListener('alpine:init', () => {
     caddyLoadedText() {
       const reconcile = this.lastReconcile();
       if (reconcile.caddyLoaded) return this.t('status.loaded');
-      if (reconcile.error || reconcile.finishedAt) return this.t('status.failed');
+      if (reconcile.error || !this.isUnsetTime(reconcile.finishedAt)) return this.t('status.failed');
       return this.t('status.notRun');
     },
 
@@ -2305,9 +2397,13 @@ document.addEventListener('alpine:init', () => {
     },
 
     formatDate(value) {
-      if (!value) return '-';
+      if (this.isUnsetTime(value)) return '-';
       const date = new Date(value);
       return Number.isNaN(date.getTime()) ? value : date.toLocaleString(this.locale);
+    },
+
+    isUnsetTime(value) {
+      return isUnsetTime(value);
     },
 
     certificateState(certificate) {
@@ -2351,7 +2447,7 @@ document.addEventListener('alpine:init', () => {
     },
 
     format(key, values) {
-      return Object.entries(values).reduce((text, [name, value]) => text.replaceAll('{' + name + '}', value), this.t(key));
+      return Object.entries(values || {}).reduce((text, [name, value]) => text.replaceAll('{' + name + '}', () => String(value)), this.t(key));
     },
 
     slug(value) {
@@ -2364,7 +2460,7 @@ document.addEventListener('alpine:init', () => {
     },
 
     busy() {
-      return this.isRefreshing || this.isActing;
+      return this.isRefreshing || this.isActing || this.logsLoading;
     },
 
     showAlert(message) {
@@ -2438,6 +2534,35 @@ function emptySystemForm() {
 
 function parseList(value) {
   return [...new Set(String(value || '').split(/[\n,]+/).map((item) => item.trim()).filter(Boolean))];
+}
+
+const bytesPerMebibyte = 1024 * 1024;
+const adminTokenPattern = /^[A-Za-z0-9._~-]{32,512}$/;
+
+function mebibytesToBytes(value) {
+  if (value === null || value === undefined || typeof value === 'boolean' || String(value).trim() === '') return null;
+  const mebibytes = Number(value);
+  if (!Number.isFinite(mebibytes) || mebibytes < 0) return null;
+  const bytes = Math.round(mebibytes * bytesPerMebibyte);
+  return Number.isSafeInteger(bytes) ? bytes : null;
+}
+
+function bytesToMebibytes(value) {
+  const bytes = Number(value);
+  if (!Number.isFinite(bytes) || bytes <= 0) return 0;
+  // Seven decimals keep the display short while still round-tripping to the exact byte count.
+  return Number((bytes / bytesPerMebibyte).toFixed(7));
+}
+
+function validAdminToken(value) {
+  return adminTokenPattern.test(String(value || ''));
+}
+
+// Go encodes an unset time.Time as 0001-01-01T00:00:00Z.
+function isUnsetTime(value) {
+  if (value === null || value === undefined || value === '') return true;
+  const date = new Date(value);
+  return !Number.isNaN(date.getTime()) && date.getUTCFullYear() <= 1;
 }
 
 function parseAzureDNSZones(value, defaultResourceGroup) {

@@ -8,7 +8,7 @@ The platform container is a public edge gateway. Only ports 80 and 443 should be
 
 ## Management API
 
-The implementation protects management API calls with an admin token or comma-separated token allowlist. Production deployments should move to Entra ID/OIDC. Until then, set `GATEWAY_ADMIN_TOKEN` or `GATEWAY_ADMIN_TOKENS` to long random values and avoid exposing port 8080 publicly.
+The implementation protects management API calls with an admin token or comma-separated token allowlist. Production deployments should move to Entra ID/OIDC. Until then, set `GATEWAY_ADMIN_TOKEN` or `GATEWAY_ADMIN_TOKENS` to long random values and avoid exposing port 8080 publicly. Every token must be 32–512 characters from `A-Z a-z 0-9 . _ ~ -`; the gateway refuses to start with any other configured token, and token comparison is constant-time. Caddy access logs drop the gateway token headers.
 
 The Console **Settings** page can rotate the admin token. Rotation takes effect immediately and invalidates the old token only after Caddy accepts the configuration and settings are persisted. An uncommitted update returns HTTP 503 and retains the previous management credentials; failed runtime restoration is reported and requires operator attention. Console-managed settings are stored in `/data/platform/settings.json` with mode `0600`; the file contains the token in the form required for authentication. Protect the persistent disk, backups, and all of `/data` as secret-bearing state.
 
@@ -22,7 +22,7 @@ Do not expose `/var/run/docker.sock` directly to untrusted containers or network
 
 ## Caddy admin endpoint
 
-Caddy's admin endpoint is bound to `127.0.0.1:2019` in the container network namespace, or VM loopback when the standalone Azure deployment uses host networking. It must never be publicly reachable.
+By default, Caddy's admin endpoint is a Unix socket at `<GATEWAY_STATE_DIR>/caddy-admin.sock` with mode `0600`, so other processes in the same network namespace (including the host network used by the standalone Azure deployment) cannot reach it over TCP. Caddy config autosave is disabled because the control plane persists desired state. An explicit `GATEWAY_CADDY_ADMIN_ENDPOINT=http://127.0.0.1:2019` restores the loopback TCP listener; it must never be publicly reachable.
 
 ## Azure identity
 

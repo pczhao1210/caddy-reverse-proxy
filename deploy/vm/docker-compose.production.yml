@@ -1,3 +1,6 @@
+# Keep the historical project name so existing VM deployments are updated in place.
+name: vm
+
 services:
   platform:
     image: ${IMAGE:-pczhao1210/caddy-reverse-proxy:latest}
@@ -31,7 +34,7 @@ services:
       - no-new-privileges:true
 
   docker-socket-proxy:
-    image: ${SOCKET_PROXY_IMAGE:-caddy-reverse-proxy-socket-proxy:0.5.0-haproxy3.4.7}
+    image: ${SOCKET_PROXY_IMAGE:-caddy-reverse-proxy-socket-proxy:0.5.0-haproxy3.4.9}
     pull_policy: never
     restart: unless-stopped
     environment:

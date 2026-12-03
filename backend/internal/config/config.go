@@ -6,11 +6,26 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/aidockerfarm/gateway/internal/model"
 )
+
+const (
+	caddyAdminSocketName    = "caddy-admin.sock"
+	maxUnixSocketPathLength = 100
+)
+
+// DefaultCaddyAdminEndpoint keeps the Caddy admin API on a 0600 unix socket so
+// host-network deployments do not expose it to other local processes.
+func DefaultCaddyAdminEndpoint(stateDir string) string {
+	if absolute, err := filepath.Abs(stateDir); err == nil {
+		stateDir = absolute
+	}
+	return "unix://" + filepath.Join(stateDir, caddyAdminSocketName)
+}
 
 func Load() (model.AppConfig, error) {
 	cfg := defaults()
@@ -57,6 +72,10 @@ func NormalizeAndValidate(cfg *model.AppConfig) error {
 }
 
 func normalizeConfig(cfg *model.AppConfig) {
+	cfg.Gateway.CaddyAdminEndpoint = strings.TrimSpace(cfg.Gateway.CaddyAdminEndpoint)
+	if cfg.Gateway.CaddyAdminEndpoint == "" && cfg.Gateway.StateDir != "" {
+		cfg.Gateway.CaddyAdminEndpoint = DefaultCaddyAdminEndpoint(cfg.Gateway.StateDir)
+	}
 	cfg.Azure.SubscriptionID = strings.TrimSpace(cfg.Azure.SubscriptionID)
 	cfg.Azure.ResourceGroup = strings.TrimSpace(cfg.Azure.ResourceGroup)
 	cfg.Azure.NetworkSecurityGroupResourceGroup = strings.TrimSpace(cfg.Azure.NetworkSecurityGroupResourceGroup)
@@ -68,7 +87,10 @@ func normalizeConfig(cfg *model.AppConfig) {
 	cfg.Azure.DNSZones = normalizeDNSZones(cfg.Azure)
 	cfg.Gateway.Certificate = ApplyAzureCertificateDefaults(cfg.Gateway.Certificate, cfg.Azure)
 	cfg.Gateway.InternalSourceRanges = compactStrings(cfg.Gateway.InternalSourceRanges)
+	cfg.Auth.AdminToken = strings.TrimSpace(cfg.Auth.AdminToken)
 	cfg.Auth.AdminTokens = compactStrings(cfg.Auth.AdminTokens)
+	cfg.Auth.ProtectedRoutes.AdditionalHeaderName = strings.TrimSpace(cfg.Auth.ProtectedRoutes.AdditionalHeaderName)
+	cfg.Auth.ProtectedRoutes.AdditionalHeaderValue = strings.TrimSpace(cfg.Auth.ProtectedRoutes.AdditionalHeaderValue)
 	cfg.Security.DeniedMethods = normalizeMethods(cfg.Security.DeniedMethods)
 	cfg.Security.DeniedPathPrefixes = normalizePathPrefixes(cfg.Security.DeniedPathPrefixes)
 	cfg.Security.AllowedCIDRs = compactStrings(cfg.Security.AllowedCIDRs)
@@ -92,8 +114,8 @@ func validateConfig(cfg model.AppConfig) error {
 			}
 		}
 	}
-	if (cfg.Auth.ProtectedRoutes.AdditionalHeaderName == "") != (cfg.Auth.ProtectedRoutes.AdditionalHeaderValue == "") {
-		return fmt.Errorf("protected route custom header requires both name and value")
+	if err := validateAuthSecrets(cfg.Auth); err != nil {
+		return err
 	}
 	if cfg.Security.MaxRequestBodyBytes < 0 {
 		return fmt.Errorf("security.maxRequestBodyBytes must not be negative")
@@ -155,8 +177,17 @@ func normalizeDNSZones(cfg model.AzureConfig) []model.AzureDNSZoneConfig {
 
 func validateCaddyAdminEndpoint(endpoint string) error {
 	parsed, err := url.Parse(endpoint)
+	if err == nil && strings.EqualFold(parsed.Scheme, "unix") {
+		if parsed.Host != "" || !filepath.IsAbs(parsed.Path) || parsed.RawQuery != "" || parsed.Fragment != "" {
+			return fmt.Errorf("gateway.caddyAdminEndpoint unix socket must use unix:///absolute/path")
+		}
+		if len(parsed.Path) > maxUnixSocketPathLength {
+			return fmt.Errorf("gateway.caddyAdminEndpoint unix socket path must be at most %d bytes", maxUnixSocketPathLength)
+		}
+		return nil
+	}
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
-		return fmt.Errorf("gateway.caddyAdminEndpoint must be an http(s) URL with a loopback host")
+		return fmt.Errorf("gateway.caddyAdminEndpoint must be a unix socket or an http(s) URL with a loopback host")
 	}
 	switch strings.ToLower(parsed.Scheme) {
 	case "http", "https":
@@ -351,7 +382,6 @@ func defaults() model.AppConfig {
 		Gateway: model.GatewayConfig{
 			HTTPListen:           ":80",
 			HTTPSListen:          ":443",
-			CaddyAdminEndpoint:   "http://127.0.0.1:2019",
 			CaddyBin:             "caddy",
 			StateDir:             "/data/platform",
 			CaddyDataDir:         "/data/caddy",
@@ -534,9 +564,11 @@ func applyEnv(cfg *model.AppConfig) error {
 		cfg.Azure.PublicIPAddress = value
 	}
 	if value := os.Getenv("GATEWAY_AZURE_NSG_PRIORITY"); value != "" {
-		if priority, err := strconv.Atoi(value); err == nil && priority > 0 {
-			cfg.Azure.NSGPriority = int32(priority)
+		priority, err := strconv.ParseInt(strings.TrimSpace(value), 10, 32)
+		if err != nil || priority < 100 || priority > 4096 {
+			return fmt.Errorf("GATEWAY_AZURE_NSG_PRIORITY must be an integer between 100 and 4096")
 		}
+		cfg.Azure.NSGPriority = int32(priority)
 	}
 	if value := os.Getenv("GATEWAY_AZURE_NSG_SOURCE_PREFIXES"); value != "" {
 		cfg.Azure.NSGSourceAddressPrefixes = splitCSV(value)
@@ -570,9 +602,11 @@ func applyEnv(cfg *model.AppConfig) error {
 		cfg.Health.Enabled = parseBool(value)
 	}
 	if value := os.Getenv("GATEWAY_HEALTH_TIMEOUT_SECONDS"); value != "" {
-		if seconds, err := strconv.Atoi(value); err == nil && seconds > 0 {
-			cfg.Health.TimeoutSeconds = seconds
+		seconds, err := boundedEnvInt("GATEWAY_HEALTH_TIMEOUT_SECONDS", value, 1, 300)
+		if err != nil {
+			return err
 		}
+		cfg.Health.TimeoutSeconds = seconds
 	}
 	if value := os.Getenv("GATEWAY_HEALTH_DEFAULT_PATH"); value != "" {
 		cfg.Health.DefaultPath = value
@@ -584,11 +618,21 @@ func applyEnv(cfg *model.AppConfig) error {
 		cfg.Audit.File = value
 	}
 	if value := os.Getenv("GATEWAY_RECONCILE_SECONDS"); value != "" {
-		if seconds, err := strconv.Atoi(value); err == nil && seconds > 0 {
-			cfg.ReconcileIntervalSeconds = seconds
+		seconds, err := boundedEnvInt("GATEWAY_RECONCILE_SECONDS", value, 1, 86400)
+		if err != nil {
+			return err
 		}
+		cfg.ReconcileIntervalSeconds = seconds
 	}
 	return nil
+}
+
+func boundedEnvInt(name string, value string, minimum int, maximum int) (int, error) {
+	number, err := strconv.Atoi(strings.TrimSpace(value))
+	if err != nil || number < minimum || number > maximum {
+		return 0, fmt.Errorf("%s must be an integer between %d and %d", name, minimum, maximum)
+	}
+	return number, nil
 }
 
 func envOr(key string, fallback string) string {

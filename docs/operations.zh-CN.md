@@ -12,7 +12,7 @@
 cp .env.example .env
 ```
 
-`.env` 已被 Git 忽略，可保存部署专用值。令牌为空或仍是 `change-me` 时，`start.sh` 会在持久化目录生成强随机令牌并覆盖示例值。`/config/platform.example.json` 和 `/data/platform/routes.json` 等路径都是容器内部路径。
+`.env` 已被 Git 忽略，可保存部署专用值。令牌为空或仍是 `change-me` 时，`start.sh` 会在持久化目录生成强随机令牌并覆盖示例值。所有管理员令牌必须为 32–512 个字符，且只能包含 `A-Z a-z 0-9 . _ ~ -`；`start.sh`、`make compose-prod-up` 和控制平面都会在启动前拒绝其他值。`start.sh` 按变量名把令牌传给 Docker，令牌不会出现在宿主机进程列表中，并且只在新生成令牌时打印。`/config/platform.example.json` 和 `/data/platform/routes.json` 等路径都是容器内部路径。
 
 布尔值将 `1`、`true`、`yes`、`y`、`on` 视为真。其他非空值都视为假。
 
@@ -114,7 +114,7 @@ Host 网络模式可以代理上游，但权衡不同：
 | `make docker-build` | 构建 `IMAGE`，默认 `pczhao1210/caddy-reverse-proxy:latest`。 |
 | `make docker-build-companions` | 在本地构建受控 socket-proxy 与示例 httpbin 镜像，不发布镜像。 |
 | `make docker-push` | 为 `IMAGE` 构建、验证并发布 AMD64 + ARM64。 |
-| `make docker-run` | 使用 `ENV_FILE` 在 Docker bridge 网络上本地运行镜像，默认 `.env`。 |
+| `make docker-run` | 使用 `ENV_FILE` 在 Docker bridge 网络上本地运行镜像，默认 `.env`。管理端和 HTTP 只发布到 `127.0.0.1:8080` 与 `127.0.0.1:8081`。 |
 | `make compose-up` | 启动 VM 示例栈。 |
 | `make compose-up-proxy` | 通过 Docker socket proxy 启动 VM 示例栈。 |
 | `make compose-prod-up` | 启动生产 VM 栈并等待就绪。 |
@@ -160,11 +160,51 @@ docker buildx inspect gateway-multiarch --bootstrap
 
 2026-09-22 发布索引为 `sha256:21edcc864fa5405df5ceecab2e0368220fa9a8ad2de51d5833020b9941eec852`，运行层压缩体积约 AMD64 29.1 MiB、ARM64 27.3 MiB。旧 AMD64 单架构 manifest 为 `sha256:d493c1622f67c5b905ef9abc212bb7b6ac5b0de4a146925f78ad92400555a255`。
 
-验证证据：`node --test scripts/publish-multiarch.test.cjs` 的 15 项隔离发布测试通过，覆盖失败路径和标签处理；原生全量 Go race/vet 与真实 Caddy 测试通过。交叉编译的 Caddy/证书测试包在 QEMU 的无网络 ARM64 容器中通过，包含 HTTP/TLS/Host/鉴权和存储锁检查；两个已发布架构均通过最终镜像冒烟测试。未验证原生 ARM 硬件性能、真实云端/ACME 或生产负载。下方安全例外仍未关闭，发布脚本本身不会自动运行漏洞扫描器。
+验证证据：`node --test scripts/publish-multiarch.test.cjs` 的 15 项隔离发布测试通过，覆盖失败路径和标签处理；原生全量 Go race/vet 与真实 Caddy 测试通过。交叉编译的 Caddy/证书测试包在 QEMU 的无网络 ARM64 容器中通过，包含 HTTP/TLS/Host/鉴权和存储锁检查；两个已发布架构均通过最终镜像冒烟测试。未验证原生 ARM 硬件性能、真实云端/ACME 或生产负载。下方安全例外仍未关闭。当时发布脚本不运行漏洞扫描器；现在会运行[本地 JOSE 迁移与证据绑定扫描](#本地-jose-迁移与证据绑定扫描)中的 Trivy 门禁，存在发现项时阻止提升标签。
+
+## 安全加固与依赖刷新（2026-12-03）
+
+这是当前的**源码/本地构建**基线，尚未发布到 `latest`，也没有修改任何运行中的部署。下方更早日期的章节均为历史记录。
+
+| 组件 | 选定版本 |
+|---|---|
+| 两套 Go 构建工具链 | 1.27.4 |
+| Caddy / xcaddy / Azure DNS 插件 | 2.11.9 / 0.4.7 / 0.7.0 |
+| CertMagic（控制平面与 Caddy） | 0.25.6 |
+| Azure azcore / azidentity | 1.24.0 / 1.15.0 |
+| Azure DNS / Network SDK | 1.2.0 / 12.2.0（Network API 为 `2026-05-01`） |
+| `x/crypto` / `x/net` / `x/text`（两套依赖图） | 0.59.0 / 0.63.0 / 0.44.0 |
+| Caddy CEL / Chi / go-jose v4 | `cel.dev/cel-go` 0.33.4 / 5.5.0 / 4.1.9 |
+| Caddy QUIC / compress / Prometheus common | 0.64.1（0.65 起移除了 Caddy 2.11.9 使用的 HTTP/3 qlog API；控制平面 HTTP/3 测试客户端使用 0.66.0）/ 1.20.5 / 0.74.0 |
+| Smallstep crypto / certificates | 0.91.1 / 0.30.2，附带本地 JOSE v4 迁移，现使用 go-jose 4.1.9 |
+| 网关运行时 Alpine Linux / UI Alpine.js | 3.24.4 / 3.17.6（[第三方声明](../backend/internal/ui/static/vendor/NOTICE.md)） |
+| 重建的 socket proxy / 示例 httpbin | 基于 HAProxy 3.4.9 的 0.5.0 / 使用 Go 1.27.4 构建的 2.26.0 |
+
+go-jose 4.1.7 修复了五个安全公告（GHSA-r39w-98wm-9pp6、GHSA-27pc-rm86-68pq、GHSA-p9j4-2j95-j4rv、GHSA-v6h2-qj3f-2h6v、GHSA-c67m-wr4h-2ccg）；Caddy 依赖图、Smallstep 补丁和 security-evidence 门禁现在都要求 4.1.9。截至 2026-12-03，这些是 go-jose 仓库级安全公告，OSV、govulncheck 和 Trivy 尚未对 4.1.6 报告，因此仅靠扫描结果为零并不会发现旧版本问题。go-jose 4.1.7 对无法解析或为 `null` 的 protected header 统一返回 `invalid protected header` 错误；本地 Smallstep 补丁据此更新了唯一一个断言旧 JSON 错误文本的 OIDC 畸形令牌测试，该令牌仍会被拒绝。caddy-dns/azure 0.7.0 需要比原替换版本更新的 `x/crypto`、`x/net` 和 `x/text`，因此提高了这些替换版本，避免悄悄降级插件声明的依赖。同时刷新了 `x509roots/fallback`、RPC genproto 和 Google API 快照；SCEP 保留已审阅的提交固定。
+
+Alpine 3.24.4 已是最新补丁版本，但按 digest 固定的镜像早于已修复的 busybox、OpenSSL（`libssl3`/`libcrypto3` 3.5.10）和 zlib 软件包。因此网关、socket-proxy 与 httpbin 的运行阶段都会在固定基础镜像上执行 `apk upgrade --no-cache`，使用的仓库与原有 `apk add` 相同。重新构建时镜像内的软件包版本可能变化，应重新构建并扫描，而不是假定两次构建逐字节一致。
+
+### 不兼容变更与迁移
+
+- **管理员令牌策略。** 来自 `GATEWAY_ADMIN_TOKEN`、`GATEWAY_ADMIN_TOKENS`、JSON 配置、`settings.json`、Console 轮换和配置导入的每个令牌都必须为 32–512 个字符，且只能包含 `A-Z a-z 0-9 . _ ~ -`。protected 路由的自定义 Header 值使用相同字符集。令牌过短或含其他字符时网关将拒绝启动。由于 `/data/platform/settings.json` 会覆盖环境变量中的令牌，恢复方法是停止网关后把其中的 `auth.adminToken` 改为合规值，或删除该字段并通过环境变量提供合规令牌。`start.sh` 与 `deploy.sh` 生成的令牌已经合规。
+- **Caddy Admin API 改用 Unix socket。** `GATEWAY_CADDY_ADMIN_ENDPOINT` 为空时，Caddy Admin API 监听 `unix://<GATEWAY_STATE_DIR>/caddy-admin.sock`（权限 `0600`），不再监听 TCP `127.0.0.1:2019`，同一网络命名空间或 host network VM 上的其他进程无法访问。由于控制平面自行持久化期望状态，Caddy 配置 autosave 已关闭。socket 绝对路径不得超过 100 字节。现有 `.env` 若显式设置 `http://127.0.0.1:2019`，仍使用回环 TCP 监听。
+- **暴露模式失败即关闭。** 只接受 `public`、`protected`、`internal`（空值视为 `public`）。路由 API、路由规则、Docker 绑定和持久化路由文件都会拒绝其他值，而不是把它当作 public。包含未知值的持久化文件现在会加载失败；请在备份副本中修正后再恢复。`exposure.mode` 未知或 `caddy.host` 无效的 Docker 标签会被跳过，并在该容器的路由警告中说明原因。
+- **管理域名优先。** 管理路由在用户路由之前渲染，同一域名的用户路由会被忽略，因此用户路由无法遮蔽或截获管理流量。
+- **Compose 项目名。** 示例、socket-proxy 示例和生产 Compose 文件现在声明不同的项目名（`caddy-reverse-proxy-sample`、`caddy-reverse-proxy-socket-proxy-sample` 和 `vm`）。此前示例与生产共用项目名 `vm`，示例执行 `down --volumes` 可能删除生产资源。生产保留 `vm` 以便原地升级。socket-proxy 示例中的代理只在内部 `gateway-control` 网络可达。
+- **环境变量整数范围。** `GATEWAY_AZURE_NSG_PRIORITY` 必须为 100–4096，`GATEWAY_HEALTH_TIMEOUT_SECONDS` 为 1–300，`GATEWAY_RECONCILE_SECONDS` 为 1–86400；超出范围时启动失败，而不是继续使用。
+
+### 其他加固
+
+- Caddy 访问日志在写入日志环和 stderr 前删除 `X-Admin-Token` 与已配置的自定义网关 Header；Caddy 本身继续脱敏 `Authorization` 和 `Cookie` 的值。网关令牌比较使用常量时间。
+- 管理端 JSON 请求体限制为 1 MiB（HTTP 413）；配置归档仍为 8 MiB。管理服务器设置了读取、空闲和请求头大小限制。未认证的变更请求在等待配置锁之前即被拒绝。
+- 管理端响应设置 `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer` 和 `frame-ancestors 'none'` 内容安全策略；`/api/*` 响应为 `Cache-Control: no-store`。由于 Alpine.js 需要 `unsafe-eval`，未设置脚本 CSP。
+- Azure NSG 协调按语义比较规则（前缀和端口不区分顺序，忽略空列表和只读字段），未变化的规则不再在每次协调时重写。
+- 手动绑定 Docker 容器时需提供完整容器 ID 或名称，或至少 12 个字符且无歧义的 ID 前缀。生成的资源 ID 在进程内唯一。持久化 JSON 文件在原子重命名后还会同步目录。
+- `deploy.sh` 会报告 Azure CLI 列表失败，而不是显示空选项；`cloud-init status` 退出码 2（可恢复错误）按警告处理。`start.sh` 会校验 `WAIT_TIMEOUT`，并按 digest 固定清理用的回退镜像。
 
 ## 依赖升级与配置修复（2026-10-30）
 
-这是当前的**源码/本地构建**基线，而不是已发布版本。没有修改 `latest` 或运行中的部署。下方九月的结果仅是历史记录，不能作为本次变更的验证。
+这是[2026-12-03 刷新](#安全加固与依赖刷新2026-12-03)之前的源码/本地构建基线，而不是已发布版本。没有修改 `latest` 或运行中的部署。下方九月的结果仅是历史记录，不能作为本次变更的验证。
 
 | 组件 | 选定版本 |
 |---|---|
@@ -213,18 +253,18 @@ sh scripts/scan-image.sh gateway-jose-v4-check:20261030 /tmp/gateway-security-re
 
 ### 受控配套镜像构建
 
-上游 socket-proxy 尚未用所需补丁重建，上游 httpbin 2.26.0 镜像也仍使用旧 Go 工具链。因此仓库提供 [Dockerfile.socket-proxy](../deploy/vm/Dockerfile.socket-proxy) 和 [Dockerfile.httpbin](../deploy/vm/Dockerfile.httpbin)。代理将固定 digest 的上游 v0.5.0 入口与 ACL 模板复制到固定 digest 的 HAProxy 3.4.7/Alpine 3.24.3，保留全部应用权限默认值、命令、root 用户及停止信号，不复制旧运行库。Httpbin 从固定版本的 Go 源码以 Go 1.27.3 重建，运行于 Alpine 3.24.3，仍使用 UID/GID 65532。
+上游 socket-proxy 尚未用所需补丁重建，上游 httpbin 2.26.0 镜像也仍使用旧 Go 工具链。因此仓库提供 [Dockerfile.socket-proxy](../deploy/vm/Dockerfile.socket-proxy) 和 [Dockerfile.httpbin](../deploy/vm/Dockerfile.httpbin)。代理将固定 digest 的上游 v0.5.0 入口与 ACL 模板复制到固定 digest 的 HAProxy 3.4.9/Alpine 3.24.4，保留全部应用权限默认值、命令、root 用户及停止信号，不复制旧运行库。Httpbin 从固定版本的 Go 源码以 Go 1.27.4 重建，运行于 Alpine 3.24.4，仍使用 UID/GID 65532。
 
 在开发机上为目标部署架构构建：
 
 ```sh
 make docker-build-companions
-docker save -o gateway-companions-20261030.tar \
-  caddy-reverse-proxy-socket-proxy:0.5.0-haproxy3.4.7 \
-  caddy-reverse-proxy-httpbin:2.26.0-go1.27.3
+docker save -o gateway-companions-20261203.tar \
+  caddy-reverse-proxy-socket-proxy:0.5.0-haproxy3.4.9 \
+  caddy-reverse-proxy-httpbin:2.26.0-go1.27.4
 ```
 
-通过批准的方式传输归档，在目标主机执行 `docker load -i gateway-companions-20261030.tar`。生产 Compose 刻意**不包含构建步骤**，代理使用 `pull_policy: never`，启动前必须预载入已批准的镜像。可用 `SOCKET_PROXY_IMAGE` 选择批准的 registry 镜像，但也须提前 pull。示例配置提供本地构建定义，可用 `SOCKET_PROXY_IMAGE` 和 `HTTPBIN_IMAGE` 覆盖标签。现有多架构发布脚本仍只发布网关，不发布这些配套镜像。
+通过批准的方式传输归档，在目标主机执行 `docker load -i gateway-companions-20261203.tar`。生产 Compose 刻意**不包含构建步骤**，代理使用 `pull_policy: never`，启动前必须预载入已批准的镜像。可用 `SOCKET_PROXY_IMAGE` 选择批准的 registry 镜像，但也须提前 pull。示例配置提供本地构建定义，可用 `SOCKET_PROXY_IMAGE` 和 `HTTPBIN_IMAGE` 覆盖标签。现有多架构发布脚本仍只发布网关，不发布这些配套镜像。
 
 ### 配置更新安全性
 
@@ -266,30 +306,30 @@ Caddy 2.11 改变了 HTTPS 上游的默认 Host 行为。渲染器现在显式�
 |---|---|---|
 | `GATEWAY_PROFILE` | `vm` | 部署配置档；当前只支持 `vm`。 |
 | `GATEWAY_DEPLOYMENT_MODE` | `container-socket` | UI/运行时部署标识：`container-socket` 或 `azure-vm`。启动脚本会显式设置。 |
-| `GATEWAY_ADMIN_TOKEN` | `change-me` | 管理 API 和受保护路由的管理员令牌。真实部署前必须替换。 |
-| `GATEWAY_ADMIN_TOKENS` | empty | 可选的逗号分隔多令牌 allowlist。 |
+| `GATEWAY_ADMIN_TOKEN` | `change-me` | 管理 API 和受保护路由的管理员令牌。必须为 32–512 个 `A-Z a-z 0-9 . _ ~ -` 字符；示例值会被控制平面拒绝，并由 `start.sh` 替换。 |
+| `GATEWAY_ADMIN_TOKENS` | empty | 可选的逗号分隔多令牌 allowlist。每个令牌遵循相同策略。 |
 | `GATEWAY_AUTH_REQUIRED` | `true` | 为 `/api/*` 启用令牌认证。 |
-| `GATEWAY_RECONCILE_SECONDS` | `30` | 周期性协调间隔，单位秒。存在草稿时后台仍协调已应用快照；只有手动 Apply 才激活草稿。 |
+| `GATEWAY_RECONCILE_SECONDS` | `30` | 周期性协调间隔，单位秒（1–86400）。存在草稿时后台仍协调已应用快照；只有手动 Apply 才激活草稿。 |
 | `GATEWAY_CONFIG_FILE` | `/config/platform.example.json` | 容器内 JSON 平台配置文件。环境变量会覆盖它。 |
 | `GATEWAY_ROUTES_FILE` | `/data/platform/routes.json` | v3 磁盘封装，保存 desired/applied 两份 v2 资源及版本号；旧路由与 Docker bind 仍使用兼容适配层。 |
 | `GATEWAY_STATE_DIR` | `/data/platform` | 平台状态目录。 |
 | `GATEWAY_CADDY_DATA_DIR` | `/data/caddy` | Caddy 证书和运行时数据。生产环境应持久化。 |
 | `GATEWAY_CERTIFICATE_FILE` | `/data/platform/certificate.json` | Console 管理的证书设置，原子保存；POSIX 文件系统上创建权限为 `0600`。 |
-| `GATEWAY_INTERNAL_SOURCE_RANGES` | RFC1918、回环、IPv6 私网/链路本地 | 允许访问 `internal` 路由的逗号分隔 IP/CIDR。 |
+| `GATEWAY_INTERNAL_SOURCE_RANGES` | RFC1918、回环、IPv6 私网/链路本地 | 允许访问 `internal` 路由的逗号分隔 IP/CIDR。经 Docker userland proxy 转发的连接（例如宿主机回环连接，或 IPv6 客户端访问仅 IPv4 的发布端口）来源会显示为 `172.16.0.0/12` 内的 Docker bridge 网关；若 `internal` 路由可经发布端口访问，请收窄此列表或关闭 `userland-proxy`。 |
 
 ## 监听地址与管理访问
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `GATEWAY_CONTROL_LISTEN` | `:8080` | 容器内管理 API/UI 监听地址。 |
+| `GATEWAY_CONTROL_LISTEN` | `:8080` | 容器内管理 API/UI 监听地址。默认监听全部接口是为了让 Docker 发布端口；只应发布到宿主机回环地址。 |
 | `GATEWAY_MANAGEMENT_HOST` | empty | 可选公网管理 UI 主机名，通过 Caddy 在 80/443 暴露。登录静态资源公开，`/api/*` 由管理 API 鉴权；参与 Azure DNS/NSG 协调。 |
 | `GATEWAY_HTTP_LISTEN` | `:80` | 容器内 Caddy HTTP 监听地址。 |
 | `GATEWAY_HTTPS_LISTEN` | `:443` | 容器内 Caddy HTTPS 监听地址。 |
-| `GATEWAY_CADDY_ADMIN_ENDPOINT` | `http://127.0.0.1:2019` | 本地 Caddy Admin API 地址。应保持只监听回环地址。 |
+| `GATEWAY_CADDY_ADMIN_ENDPOINT` | `unix://<GATEWAY_STATE_DIR>/caddy-admin.sock` | 本地 Caddy Admin API 地址。默认 Unix socket 权限为 `0600`；显式配置的 `http://` 地址必须保持仅回环。 |
 
 默认建议：保持 `GATEWAY_MANAGEMENT_HOST` 为空，通过 SSH 隧道、VPN、Bastion、Tailscale 或 WireGuard 访问 UI。
 
-启用管理域名要求 `auth.required=true` 且至少配置一个管理员令牌，否则渲染拒绝。Caddy 只在内部生成的回环管理代理上保留凭据；普通 protected 业务路由仍在转发前移除网关凭据。Console 遇到普通 HTTP 503 会显示错误并保留令牌；401 才要求重新登录。
+启用管理域名要求 `auth.required=true` 且至少配置一个管理员令牌，否则渲染拒绝。管理路由优先于用户路由，同一域名的用户路由不会被渲染。管理端响应带有防嵌入、`nosniff` 和 `no-referrer` Header，JSON 请求体限制为 1 MiB。Caddy 只在内部生成的回环管理代理上保留凭据；普通 protected 业务路由仍在转发前移除网关凭据。Console 遇到普通 HTTP 503 会显示错误并保留令牌；401 才要求重新登录。
 
 HTTP 与 HTTPS 使用独立 Caddy server，包括自定义端口；同一重叠端点的协议冲突会被拒绝。HTTPS 路由从默认 HTTP 入口重定向到实际 TLS 端口，且优先匹配显式 HTTP 路由。
 
@@ -302,7 +342,7 @@ Console 使用 Listener、Backend Pool 和 Routing Rule 组合一条路由：
 - 后端地址决定 Caddy 连接到哪里，默认不会改变传入 HTTP `Host`。按前端域名路由的应用应把**后端 Host Header**留空；代理到要求自身域名的外部虚拟主机时填写 `ex.example.com`。
 - 路由路径前缀留空或填写 `/` 均匹配该 Listener 的所有路径，两者统一保存为空前缀，不能在同一 Listener 上作为两条根规则共存。填写 `/api` 时匹配 `/api` 和 `/api/...`；Caddy 转发到上游时会保留此前缀。
 - 健康检查路径可以留空。留空时使用 `health.defaultPath`，默认是 `/`；HTTP 2xx 和 3xx 视为健康。如果服务的 `/` 返回 404，应填写真实的就绪路径，例如 `/healthz`。探针失败只标记状态，不会停止代理或撤销 DNS。
-- `public` 允许任何能访问 Listener 的客户端，但仍受全局安全基线约束；`protected` 还要求提供已启用的网关令牌 Header；`internal` 只允许直接客户端 IP 位于 `gateway.internalSourceRanges`，且不参与托管公网 DNS/NSG 协调。
+- `public` 允许任何能访问 Listener 的客户端，但仍受全局安全基线约束；`protected` 还要求提供已启用的网关令牌 Header；`internal` 只允许直接客户端 IP 位于 `gateway.internalSourceRanges`，且不参与托管公网 DNS/NSG 协调。其他暴露模式值会被拒绝，而不是当作 public。
 - Caddy 的 HTTP 反向代理会自动处理 HTTP 或 HTTPS 上的 WebSocket Upgrade，不需要单独的路由规则 WebSocket 开关。
 
 Listener、Backend Pool、Routing Rule、旧 Route API 和 Docker bind 的修改都会先持久化为草稿，点击**应用待处理更改**才激活。`/api/status` 根据 desired/applied 版本差异返回 `routingChangesPending`。手动 `POST /api/reconcile` 只确认 Caddy 实际接受的快照；期间保存的新草稿仍待应用。启动、周期协调、证书、安全策略和令牌刷新均使用已应用快照；存在草稿时，该快照的发现与健康检查仍继续运行。
@@ -313,7 +353,7 @@ v3 路由文件以一次原子替换保存 desired/applied 两份快照。普通
 
 ## 运行日志
 
-**日志**页面合并展示 `GET /api/logs` 返回的近期网关/Caddy 运行日志与 `GET /api/audit` 返回的持久化配置审计事件，支持按级别、来源筛选，并可搜索消息或结构化字段。运行日志使用有界内存环形缓冲区：最多 1000 条、序列化数据总量最多 8 MiB、每个输入行最多 64 KiB；达到任一上限时自动淘汰最旧记录，网关进程重启后全部清空。因此它适合近期排障，而不是长期留存。审计读取从文件末尾按 64 KiB 块逆向查找足够的有效记录，保持时间顺序并跳过损坏行；单行超过 1 MiB 会报错。历史审计不会自动轮转或删除，应纳入宿主机留存策略。API 只返回结构化消息，不提供任意文件读取能力。
+**日志**页面合并展示 `GET /api/logs` 返回的近期网关/Caddy 运行日志与 `GET /api/audit` 返回的持久化配置审计事件，支持按级别、来源筛选，并可搜索消息或结构化字段。运行日志使用有界内存环形缓冲区：最多 1000 条、序列化数据总量最多 8 MiB、每个输入行最多 64 KiB；达到任一上限时自动淘汰最旧记录，网关进程重启后全部清空。因此它适合近期排障，而不是长期留存。审计读取从文件末尾按 64 KiB 块逆向查找足够的有效记录，保持时间顺序并跳过损坏行；单行超过 1 MiB 会报错。当前审计文件即将超过 10 MiB 时会重命名为 `<file>.1`（替换上一代）；读取会跨两个文件，最多返回 500 条事件。更早的历史不会保留，如需更长留存请在外部归档。API 只返回结构化消息，不提供任意文件读取能力。
 
 来源筛选默认选择**路由活动**。该视图会显示 Caddy HTTP 访问事件，合并路由、Listener、Backend Pool、Routing Rule、配置导入及协调相关的持久化审计事件，并显示路由协调的 WARN/ERROR 运行日志。每条访问事件摘要会直接展示客户端 IP、请求方法与目标、命中的 Listener 和 Routing Rule、Backend Pool 与实际选中的 upstream、响应状态及耗时；展开**详情**可查看完整结构化请求字段，认证类 Header 默认由 Caddy 脱敏。正常完成时会保留可持久化的 `audit: reconcile.complete`，隐藏表示同一操作的运行时 `reconcile complete`，避免常见的重复记录。选择**全部来源**或某个精确来源仍可查看其他 Caddy 与控制平面日志。筛选只改变 Console 展示，不会删除记录；启用审计持久化后，路由与协调审计事件可跨重启保留，而 HTTP 访问事件及其他 `gateway/*`、`caddy/*` 运行日志会在重启时清空。
 
@@ -422,7 +462,7 @@ Caddy 会在托管证书到期前自动续期。续期要求网关和 Caddy 运�
 | `caddy.port` | No | `8080` | 上游容器端口。 |
 | `caddy.health_path` | No | `/healthz` | 上游 HTTP 健康检查路径。 |
 | `caddy.websocket` | No | `true` | 兼容旧配置的提示字段。Caddy 会自动代理 WebSocket Upgrade，生成的代理配置不依赖该标志。 |
-| `exposure.mode` | No | `public` | `public`、`protected`、`internal` 三者之一。 |
+| `exposure.mode` | No | `public` | `public`、`protected`、`internal` 三者之一。其他值会跳过自动路由并给出警告。 |
 
 没有 `caddy.enable=true` 的容器仍会显示在发现列表中，但网关容器自身会被排除。UI 也可以手动绑定已发现容器；手动绑定必须明确选择容器端口与上游协议，会保存为显式路由，且不要求容器携带标签。
 
@@ -451,8 +491,8 @@ Caddy 会在托管证书到期前自动续期。续期要求网关和 Caddy 运�
 | `GATEWAY_AZURE_DNS_ZONES` | empty | `{name,resourceGroup}` JSON 数组；Host 使用最长匹配 Zone 后缀。 |
 | `GATEWAY_AZURE_NSG_RESOURCE_GROUP` | `GATEWAY_AZURE_RESOURCE_GROUP` | Network Security Group 所在资源组。 |
 | `GATEWAY_AZURE_NSG_NAME` | empty | `vm` 配置档中用于公网 Listener 入站规则协调的 NSG 名称。 |
-| `GATEWAY_AZURE_NSG_PRIORITY` | `120` | 托管 VM NSG allow 规则优先级。 |
-| `GATEWAY_AZURE_NSG_SOURCE_PREFIXES` | `*` | 托管 VM NSG allow 规则来源 CIDR 前缀，多个值用逗号分隔。 |
+| `GATEWAY_AZURE_NSG_PRIORITY` | `120` | 托管 VM NSG allow 规则优先级（100–4096）。 |
+| `GATEWAY_AZURE_NSG_SOURCE_PREFIXES` | `*` | 托管 VM NSG allow 规则来源 CIDR 前缀，多个值用逗号分隔。`*` 是为公网入口和 ACME HTTP-01 有意保留的默认值；只有在明确所有客户端及 ACME 验证路径时才应收窄。 |
 | `GATEWAY_PUBLIC_IP_ADDRESS` | empty | DNS 管理存在公网路由时必填的 VM 公网 IPv4。不会再自动使用公网出口 IP。 |
 
 托管身份所需角色：

@@ -8,7 +8,7 @@
 
 ## 管理 API
 
-当前实现使用管理员令牌或逗号分隔的令牌 allowlist 保护管理 API 调用。生产部署应迁移到 Entra ID/OIDC。在此之前，应将 `GATEWAY_ADMIN_TOKEN` 或 `GATEWAY_ADMIN_TOKENS` 设置为高强度随机值，并避免公开暴露 8080 端口。
+当前实现使用管理员令牌或逗号分隔的令牌 allowlist 保护管理 API 调用。生产部署应迁移到 Entra ID/OIDC。在此之前，应将 `GATEWAY_ADMIN_TOKEN` 或 `GATEWAY_ADMIN_TOKENS` 设置为高强度随机值，并避免公开暴露 8080 端口。每个令牌必须为 32–512 个 `A-Z a-z 0-9 . _ ~ -` 字符；配置了其他令牌时网关拒绝启动，令牌比较为常量时间。Caddy 访问日志会删除网关令牌 Header。
 
 Console 的**设置**页面可以轮换管理员令牌；只有 Caddy 接受配置且设置落盘后，新令牌才立即生效并使旧令牌失效。未提交的更新返回 HTTP 503 并保留旧管理凭据；运行配置恢复失败会明确报错，需要运维介入。Console 管理的设置保存在 `/data/platform/settings.json`，权限为 `0600`；该文件以认证所需形式包含令牌。持久化磁盘、备份和整个 `/data` 都必须作为含敏感信息的状态保护。
 
@@ -22,7 +22,7 @@ Console 的**安全**页面控制请求体上限、拒绝方法/路径、直连�
 
 ## Caddy 管理端点
 
-Caddy 的管理端点绑定在容器网络命名空间内的 `127.0.0.1:2019`；独立 Azure 部署使用 host network 时则绑定 VM 回环地址。该端点绝不能对公网可达。
+默认情况下，Caddy 管理端点是 `<GATEWAY_STATE_DIR>/caddy-admin.sock` Unix socket，权限为 `0600`，同一网络命名空间内的其他进程（包括独立 Azure 部署使用的 host network）无法通过 TCP 访问。由于控制平面自行持久化期望状态，Caddy 配置 autosave 已关闭。显式设置 `GATEWAY_CADDY_ADMIN_ENDPOINT=http://127.0.0.1:2019` 会恢复回环 TCP 监听；该端点绝不能对公网可达。
 
 ## Azure 身份
 

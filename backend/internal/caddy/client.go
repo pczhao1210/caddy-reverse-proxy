@@ -16,7 +16,11 @@ type Client struct {
 }
 
 func NewClient(endpoint string) *Client {
-	return &Client{endpoint: strings.TrimRight(endpoint, "/"), http: &http.Client{Timeout: 10 * time.Second}}
+	admin, err := parseAdminEndpoint(endpoint)
+	if err != nil {
+		return &Client{endpoint: strings.TrimRight(endpoint, "/"), http: &http.Client{Timeout: 10 * time.Second}}
+	}
+	return &Client{endpoint: admin.baseURL, http: admin.httpClient(10 * time.Second)}
 }
 
 func (c *Client) Config(ctx context.Context) ([]byte, error) {

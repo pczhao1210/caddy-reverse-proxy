@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -40,15 +41,20 @@ func tokensConfigured(cfg model.AuthConfig) bool {
 }
 
 func tokenAllowed(cfg model.AuthConfig, provided string) bool {
-	if cfg.AdminToken != "" && provided == cfg.AdminToken {
-		return true
+	allowed := false
+	if cfg.AdminToken != "" && tokenEqual(provided, cfg.AdminToken) {
+		allowed = true
 	}
 	for _, token := range cfg.AdminTokens {
-		if token != "" && provided == token {
-			return true
+		if token != "" && tokenEqual(provided, token) {
+			allowed = true
 		}
 	}
-	return false
+	return allowed
+}
+
+func tokenEqual(provided, expected string) bool {
+	return subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) == 1
 }
 
 func tokenFromRequest(r *http.Request) string {

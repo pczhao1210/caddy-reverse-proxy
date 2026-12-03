@@ -36,6 +36,16 @@
 
 ## 后续强化
 
+### 安全加固与依赖刷新（2026-12-03）
+
+- 按优先级完成的安全修复：环境变量、settings、令牌轮换和配置导入统一执行严格令牌策略（32–512 个 `A-Za-z0-9._~-` 字符）；存储、API、路由规则、Docker 标签和渲染器对暴露模式失败即关闭；Caddy 访问日志删除网关令牌 Header；管理域名优先于用户路由；Caddy Admin API 默认使用权限 `0600` 的 Unix socket 并关闭 autosave；socket-proxy 网络隔离，Compose 项目名彼此区分，示例执行 `down --volumes` 不会影响生产资源。
+- 控制平面加固：JSON 请求体限制 1 MiB；认证先于变更锁；API 响应带安全 Header 和 `no-store`；服务器读取/空闲/请求头限制；常量时间令牌比较；环境变量整数范围校验；NSG 语义比较；审计轮转（10 MiB、保留一代、单次最多读取 500 条）；容器查找要求精确或无歧义；资源 ID 单调递增；原子重命名后同步目录；配置归档条目带时间戳。
+- 脚本与 UI：`start.sh` 和发布脚本校验令牌并按变量名传递；`deploy.sh` 报告 Azure CLI 失败，并把可恢复的 cloud-init 状态视为警告。Console 刷新时保留未保存设置，绑定建议只对计算它的端口生效，未设置时间显示为 `-`，只在 HTTP 401 时退出登录，保存前校验令牌，并升级到 Alpine.js 3.17.6。
+- 依赖：Go 1.27.4；Alpine 3.24.4 并执行 `apk upgrade`；HAProxy 3.4.9；Caddy 2.11.9 与 caddy-dns/azure 0.7.0；go-jose 4.1.9（4.1.7 修复了五个扫描器尚未报告的仓库级安全公告）；Caddy 使用 quic-go 0.64.1（0.65 起移除了 Caddy 使用的 API）；Azure Network SDK 12.2.0（`2026-05-01`）。版本、不兼容变更与迁移步骤见[运维说明](operations.zh-CN.md#安全加固与依赖刷新2026-12-03)。
+- 已在 AMD64 上验证通过：gofmt、vet、`go test ./...`，使用新构建的 Caddy 2.11.9 运行完整 `go test -race`（含全部五个真实运行时测试），govulncheck 无发现，65 项 Node 测试、Shell 语法检查和三个 Compose 文件。本地镜像构建通过补丁后的 Smallstep 测试和 security-evidence 门禁；证据绑定 Trivy 扫描原始与过滤后均为 0 项发现，两个重建配套镜像也为 0。隔离镜像冒烟测试覆盖：短令牌被拒绝、`0600` 管理 socket 且无 TCP 2019 监听和 autosave 文件、API 401/413/400 响应、安全 Header、受保护路由 401/200，以及 API 日志和容器输出中均不含令牌。
+- 未运行：ARM64 构建或运行、多架构发布、`make test-e2e`、真实 Azure/ACME 与生产证书操作，以及维护者的浏览器验证（UI 改动已用回环 mock API 做过浏览器检查）。未发布、未部署、未提交。
+- 下一步：评审并提交，公告令牌策略和管理 socket 的不兼容变更，再通过带扫描门禁的 `./start.sh push` 发布双架构镜像。
+
 ### ARM64 运行执行追加验证（2026-10-30）
 
 - 已定位候选失败原因为宿主机缺少 ARM64 执行支持，而非二进制错误：两个 ELF machine 均为 ARM64，受控执行复现 `exec format error`。经宿主机所有者明确授权后仅注册 ARM64 binfmt，未改变 builder 或发布镜像。

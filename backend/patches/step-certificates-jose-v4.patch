@@ -19,7 +19,7 @@
  	github.com/fxamacker/cbor/v2 v2.9.0
  	github.com/go-chi/chi/v5 v5.2.5
 -	github.com/go-jose/go-jose/v3 v3.0.4
-+	github.com/go-jose/go-jose/v4 v4.1.6
++	github.com/go-jose/go-jose/v4 v4.1.9
  	github.com/google/go-cmp v0.7.0
  	github.com/google/go-tpm v0.9.8
  	github.com/google/uuid v1.6.0
@@ -245,6 +245,17 @@
  	"github.com/smallstep/certificates/api/render"
  	"github.com/stretchr/testify/assert"
  	"golang.org/x/crypto/ssh"
+--- a/authority/provisioner/oidc_test.go
++++ b/authority/provisioner/oidc_test.go
+@@ -247,7 +247,7 @@
+ 		{"ok no email", p3, args{t5}, http.StatusOK, issuer, nil},
+ 		{"fail-domain", p3, args{failDomain}, http.StatusUnauthorized, "", errors.New(`oidc.AuthorizeToken: validatePayload: failed to validate oidc token payload: email "name@example.com" is not allowed`)},
+ 		{"fail-key", p1, args{failKey}, http.StatusUnauthorized, "", errors.New(`oidc.AuthorizeToken; cannot validate oidc token`)},
+-		{"fail-token", p1, args{failTok}, http.StatusUnauthorized, "", errors.New(`oidc.AuthorizeToken; error parsing oidc token: invalid character '~' looking for beginning of value`)},
++		{"fail-token", p1, args{failTok}, http.StatusUnauthorized, "", errors.New(`oidc.AuthorizeToken; error parsing oidc token: go-jose/go-jose: invalid protected header`)},
+ 		{"fail-claims", p1, args{failClaims}, http.StatusUnauthorized, "", errors.New(`oidc.AuthorizeToken; error parsing oidc token claims: invalid character '~' looking for beginning of value`)},
+ 		{"fail-issuer", p1, args{failIss}, http.StatusUnauthorized, "", errors.New(`oidc.AuthorizeToken: validatePayload: failed to validate oidc token payload: go-jose/go-jose/jwt: validation failed, invalid issuer claim (iss)`)},
+ 		{"fail-audience", p1, args{failAud}, http.StatusUnauthorized, "", errors.New(`oidc.AuthorizeToken: validatePayload: failed to validate oidc token payload: go-jose/go-jose/jwt: validation failed, invalid audience claim (aud)`)},
 --- a/acme/challenge_wire_test.go
 +++ b/acme/challenge_wire_test.go
 @@ -280,7 +280,7 @@

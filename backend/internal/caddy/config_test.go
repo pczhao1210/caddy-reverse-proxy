@@ -1,6 +1,7 @@
 package caddy
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -324,8 +325,8 @@ func TestRuntimeJOSEMigration(t *testing.T) {
 			if dependency.Replace != nil {
 				dependency = dependency.Replace
 			}
-			if dependency.Version != "v4.1.6" {
-				t.Fatalf("Caddy JOSE=%s, want v4.1.6", dependency.Version)
+			if dependency.Version != "v4.1.9" {
+				t.Fatalf("Caddy JOSE=%s, want v4.1.9", dependency.Version)
 			}
 			found = true
 		}
@@ -691,6 +692,93 @@ func TestRenderManagementHostPreservesAPIAuthentication(t *testing.T) {
 	proxy := renderedHandler(t, routes[0], "reverse_proxy")
 	if proxy["headers"] != nil {
 		t.Fatalf("management proxy rewrites authentication headers: %#v", proxy)
+	}
+}
+
+func TestRenderManagementHostTakesPrecedenceOverUserRoutes(t *testing.T) {
+	renderer := NewRenderer(model.AppConfig{
+		Control: model.ControlConfig{Listen: ":8080", ManagementHost: "Admin.Example.com."},
+		Auth:    model.AuthConfig{Required: true, AdminToken: "secret"},
+		Gateway: model.GatewayConfig{HTTPSListen: ":443"},
+	})
+	data, err := renderer.Render([]model.RouteConfig{
+		{ID: "shadow", Host: "admin.example.com", PathPrefix: "/api", Exposure: "public", Enabled: true, Public: true, HTTPS: true, Upstreams: []model.UpstreamTarget{{URL: "http://attacker:8080"}}},
+		{ID: "other", Host: "app.example.com", Exposure: "public", Enabled: true, Public: true, HTTPS: true, Upstreams: []model.UpstreamTarget{{URL: "http://app:8080"}}},
+	})
+	if err != nil {
+		t.Fatalf("Render() error = %v", err)
+	}
+	if bytes.Contains(data, []byte("attacker:8080")) {
+		t.Fatalf("user route shadowed the management host: %s", data)
+	}
+	if !bytes.Contains(data, []byte("127.0.0.1:8080")) || !bytes.Contains(data, []byte("app:8080")) {
+		t.Fatalf("management or unrelated route missing: %s", data)
+	}
+}
+
+func TestRenderAdminUnixSocketDisablesAutosaveAndRedactsSecretHeaders(t *testing.T) {
+	renderer := NewRenderer(model.AppConfig{
+		Auth: model.AuthConfig{Required: true, AdminToken: "secret", ProtectedRoutes: model.ProtectedRouteConfig{AdditionalHeaderName: "x-gateway-key", AdditionalHeaderValue: "value"}},
+		Gateway: model.GatewayConfig{
+			HTTPListen:         ":80",
+			CaddyAdminEndpoint: "unix:///data/platform/caddy-admin.sock",
+		},
+	})
+	data, err := renderer.Render(nil)
+	if err != nil {
+		t.Fatalf("Render() error = %v", err)
+	}
+	var config struct {
+		Admin struct {
+			Listen string `json:"listen"`
+			Config struct {
+				Persist *bool `json:"persist"`
+			} `json:"config"`
+		} `json:"admin"`
+		Logging struct {
+			Logs map[string]struct {
+				Encoder struct {
+					Format string                       `json:"format"`
+					Wrap   map[string]any               `json:"wrap"`
+					Fields map[string]map[string]string `json:"fields"`
+				} `json:"encoder"`
+			} `json:"logs"`
+		} `json:"logging"`
+	}
+	if err := json.Unmarshal(data, &config); err != nil {
+		t.Fatalf("json.Unmarshal() error = %v", err)
+	}
+	if config.Admin.Listen != "unix//data/platform/caddy-admin.sock|0600" {
+		t.Fatalf("admin listen = %q", config.Admin.Listen)
+	}
+	if config.Admin.Config.Persist == nil || *config.Admin.Config.Persist {
+		t.Fatalf("admin autosave must be disabled: %s", data)
+	}
+	encoder := config.Logging.Logs["default"].Encoder
+	if encoder.Format != "filter" || encoder.Wrap["format"] != "json" {
+		t.Fatalf("default log encoder = %#v", encoder)
+	}
+	for _, field := range []string{"request>headers>X-Admin-Token", "request>headers>X-Gateway-Key"} {
+		if encoder.Fields[field]["filter"] != "delete" {
+			t.Fatalf("log field %s is not deleted: %#v", field, encoder.Fields)
+		}
+	}
+}
+
+func TestRenderRejectsUnsafeHeaderMatcherSecretsAndUnknownExposure(t *testing.T) {
+	for name, auth := range map[string]model.AuthConfig{
+		"admin token":  {AdminToken: "bad{token}"},
+		"extra token":  {AdminTokens: []string{"bad token"}},
+		"header value": {ProtectedRoutes: model.ProtectedRouteConfig{AdditionalHeaderName: "X-Key", AdditionalHeaderValue: "a,b"}},
+	} {
+		_, err := NewRenderer(model.AppConfig{Auth: auth, Gateway: model.GatewayConfig{HTTPListen: ":80"}}).Render(nil)
+		if err == nil || strings.Contains(err.Error(), "bad") || strings.Contains(err.Error(), "a,b") {
+			t.Fatalf("%s: Render() error = %v, want redacted validation error", name, err)
+		}
+	}
+	_, err := NewRenderer(model.AppConfig{Gateway: model.GatewayConfig{HTTPListen: ":80"}}).Render([]model.RouteConfig{{ID: "typo", Host: "app.example.com", Exposure: "privte", Enabled: true, Upstreams: []model.UpstreamTarget{{URL: "http://app:8080"}}}})
+	if err == nil || !strings.Contains(err.Error(), "exposure") {
+		t.Fatalf("Render() error = %v, want exposure error", err)
 	}
 }
 

@@ -23,16 +23,17 @@ type Event struct {
 }
 
 type Logger struct {
-	cfg    model.AuditConfig
-	logger *slog.Logger
-	mu     sync.Mutex
+	cfg      model.AuditConfig
+	logger   *slog.Logger
+	mu       sync.Mutex
+	maxBytes int64
 }
 
 func NewLogger(cfg model.AuditConfig, logger *slog.Logger) *Logger {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Logger{cfg: cfg, logger: logger}
+	return &Logger{cfg: cfg, logger: logger, maxBytes: maxFileBytes}
 }
 
 func (l *Logger) Record(_ context.Context, event string, fields map[string]any) error {
@@ -49,6 +50,9 @@ func (l *Logger) Record(_ context.Context, event string, fields map[string]any) 
 	if err := os.MkdirAll(filepath.Dir(l.cfg.File), 0o755); err != nil {
 		return err
 	}
+	if err := l.rotateIfNeeded(int64(len(data) + 1)); err != nil {
+		return err
+	}
 	file, err := os.OpenFile(l.cfg.File, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
@@ -60,14 +64,52 @@ func (l *Logger) Record(_ context.Context, event string, fields map[string]any) 
 	return nil
 }
 
+// maxFileBytes bounds the active audit file; one previous generation is kept
+// in File+".1" so the newest history remains readable after rotation.
+const maxFileBytes = 10 << 20
+
+func (l *Logger) rotateIfNeeded(incoming int64) error {
+	info, err := os.Stat(l.cfg.File)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if l.maxBytes <= 0 || info.Size() == 0 || info.Size()+incoming <= l.maxBytes {
+		return nil
+	}
+	if err := os.Rename(l.cfg.File, l.cfg.File+".1"); err != nil {
+		return fmt.Errorf("rotate audit log: %w", err)
+	}
+	return nil
+}
+
 func (l *Logger) ReadLast(limit int) ([]Event, error) {
 	if l == nil || !l.cfg.Enabled || l.cfg.File == "" {
 		return []Event{}, nil
 	}
-	if limit <= 0 || limit > 500 {
+	if limit <= 0 {
 		limit = 100
 	}
-	file, err := os.Open(l.cfg.File)
+	if limit > 500 {
+		limit = 500
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	events, err := l.readLastFile(l.cfg.File, limit)
+	if err != nil || len(events) >= limit {
+		return events, err
+	}
+	previous, err := l.readLastFile(l.cfg.File+".1", limit-len(events))
+	if err != nil {
+		return nil, err
+	}
+	return append(previous, events...), nil
+}
+
+func (l *Logger) readLastFile(path string, limit int) ([]Event, error) {
+	file, err := os.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return []Event{}, nil

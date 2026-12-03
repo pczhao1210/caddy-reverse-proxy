@@ -80,7 +80,7 @@ if (args[0] === 'buildx' && args[1] === 'build') {
     }
     console.log(args[1] === 'fixture-arm64' && scenario !== 'wrong-elf' ? '183\\n183' : '62\\n62');
   }
-  if (args[3] === 'version') console.log(scenario === 'wrong-caddy-version' ? 'v2.11.4 fixture' : 'v2.11.7 fixture');
+  if (args[3] === 'version') console.log(scenario === 'wrong-caddy-version' ? 'v2.11.4 fixture' : 'v2.11.9 fixture');
   if (args[3] === 'list-modules') console.log('dns.providers.azure');
 } else if (args[0] === 'container' && args[1] === 'inspect') {
   if (args.includes('{{json .State}}')) {

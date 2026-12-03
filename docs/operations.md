@@ -12,7 +12,7 @@ This guide consolidates local startup, standalone and co-located VM deployment n
 cp .env.example .env
 ```
 
-`.env` is ignored by Git. Keep deployment-specific values there. When the token is empty or still `change-me`, `start.sh` generates a strong token under the persistent data directory and overrides the sample value. Paths such as `/config/platform.example.json` and `/data/platform/routes.json` are paths inside the container.
+`.env` is ignored by Git. Keep deployment-specific values there. When the token is empty or still `change-me`, `start.sh` generates a strong token under the persistent data directory and overrides the sample value. Every admin token must be 32–512 characters drawn only from `A-Z a-z 0-9 . _ ~ -`; `start.sh`, `make compose-prod-up` and the control plane reject other values before starting. `start.sh` passes the token to Docker by variable name, so it does not appear in the host process list, and prints it only when it has just been generated. Paths such as `/config/platform.example.json` and `/data/platform/routes.json` are paths inside the container.
 
 Boolean values accept `1`, `true`, `yes`, `y`, or `on` as true. Any other non-empty value is treated as false.
 
@@ -114,7 +114,7 @@ Use explicit routes for host-local upstreams, for example `http://127.0.0.1:3000
 | `make docker-build` | Build `IMAGE`, default `pczhao1210/caddy-reverse-proxy:latest`. |
 | `make docker-build-companions` | Build the controlled socket-proxy and sample httpbin images locally; does not publish them. |
 | `make docker-push` | Build, verify, and publish AMD64 + ARM64 for `IMAGE`. |
-| `make docker-run` | Run the image locally with `ENV_FILE`, default `.env`, on Docker bridge. |
+| `make docker-run` | Run the image locally with `ENV_FILE`, default `.env`, on Docker bridge. Management and HTTP are published only on `127.0.0.1:8080` and `127.0.0.1:8081`. |
 | `make compose-up` | Start the VM sample stack. |
 | `make compose-up-proxy` | Start the VM stack with Docker discovery through a socket proxy. |
 | `make compose-prod-up` | Start the production VM stack and wait for readiness. |
@@ -160,11 +160,51 @@ Verify the published platform list with `docker buildx imagetools inspect pczhao
 
 The 2026-09-22 release index is `sha256:21edcc864fa5405df5ceecab2e0368220fa9a8ad2de51d5833020b9941eec852`. Compressed runtime layers total approximately 29.1 MiB for AMD64 and 27.3 MiB for ARM64. The previous AMD64-only manifest was `sha256:d493c1622f67c5b905ef9abc212bb7b6ac5b0de4a146925f78ad92400555a255`.
 
-Verification: `node --test scripts/publish-multiarch.test.cjs` passes 15 isolated publishing tests, including failure paths and tag handling. Native full Go race/vet and real Caddy tests passed. Cross-compiled Caddy/certificate test packages passed in network-isolated ARM64 containers under QEMU, including HTTP/TLS/Host/auth and storage-lock checks. Both published architectures passed the shipping-image smoke tests. Native ARM hardware performance, real cloud/ACME and production workloads were not tested. Security exceptions below remain open; the publisher does not automatically run a vulnerability scanner.
+Verification: `node --test scripts/publish-multiarch.test.cjs` passes 15 isolated publishing tests, including failure paths and tag handling. Native full Go race/vet and real Caddy tests passed. Cross-compiled Caddy/certificate test packages passed in network-isolated ARM64 containers under QEMU, including HTTP/TLS/Host/auth and storage-lock checks. Both published architectures passed the shipping-image smoke tests. Native ARM hardware performance, real cloud/ACME and production workloads were not tested. Security exceptions below remain open. At that time the publisher did not run a vulnerability scanner; it now runs the evidence-bound Trivy gate described in [Local JOSE Migration And Evidence-Bound Scanning](#local-jose-migration-and-evidence-bound-scanning) and blocks promotion on findings.
+
+## Security Hardening And Dependency Refresh (2026-12-03)
+
+This is the current **source/local-build** baseline. It has not been published to `latest`, and no running deployment was changed. Sections below with earlier dates are historical.
+
+| Component | Selected version |
+|---|---|
+| Both Go build toolchains | 1.27.4 |
+| Caddy / xcaddy / Azure DNS plugin | 2.11.9 / 0.4.7 / 0.7.0 |
+| CertMagic, control plane and Caddy | 0.25.6 |
+| Azure azcore / azidentity | 1.24.0 / 1.15.0 |
+| Azure DNS / Network SDK | 1.2.0 / 12.2.0 (`2026-05-01` Network API) |
+| `x/crypto` / `x/net` / `x/text` (both graphs) | 0.59.0 / 0.63.0 / 0.44.0 |
+| Caddy CEL / Chi / go-jose v4 | `cel.dev/cel-go` 0.33.4 / 5.5.0 / 4.1.9 |
+| Caddy QUIC / compress / Prometheus common | 0.64.1 (0.65+ removes an HTTP/3 qlog API Caddy 2.11.9 uses; the control-plane HTTP/3 test client uses 0.66.0) / 1.20.5 / 0.74.0 |
+| Smallstep crypto / certificates | 0.91.1 / 0.30.2 with the local JOSE v4 migration, now on go-jose 4.1.9 |
+| Gateway runtime Alpine Linux / UI Alpine.js | 3.24.4 / 3.17.6 ([vendor notice](../backend/internal/ui/static/vendor/NOTICE.md)) |
+| Rebuilt socket proxy / sample httpbin | 0.5.0 on HAProxy 3.4.9 / 2.26.0 built with Go 1.27.4 |
+
+go-jose 4.1.7 fixed five advisories (GHSA-r39w-98wm-9pp6, GHSA-27pc-rm86-68pq, GHSA-p9j4-2j95-j4rv, GHSA-v6h2-qj3f-2h6v, GHSA-c67m-wr4h-2ccg); the Caddy graph, Smallstep patches and the security-evidence gate now require 4.1.9. On 2026-12-03 these were go-jose repository advisories that OSV, govulncheck and Trivy did not yet report for 4.1.6, so a clean scan alone would not have flagged the old version. go-jose 4.1.7 also returns a generic `invalid protected header` error for unparsable or `null` protected headers; the local Smallstep patch updates the one OIDC malformed-token test that asserted the old JSON error text, and the token is still rejected. caddy-dns/azure 0.7.0 requires newer `x/crypto`, `x/net` and `x/text` than the previous replacements, so those replacements were raised instead of silently downgrading the plugin's requirements. The `x509roots/fallback`, RPC genproto and Google API snapshots were refreshed; SCEP keeps its reviewed commit pin.
+
+Alpine 3.24.4 is the newest point release, but its digest-pinned image predates fixed busybox, OpenSSL (`libssl3`/`libcrypto3` 3.5.10) and zlib packages. The gateway, socket-proxy and httpbin runtime stages therefore run `apk upgrade --no-cache` on top of the pinned base, the same repository the existing `apk add` already used. Package versions inside the image can change when it is rebuilt, so rebuild and rescan instead of assuming two builds are byte-identical.
+
+### Breaking Changes And Migration
+
+- **Admin token policy.** Every token from `GATEWAY_ADMIN_TOKEN`, `GATEWAY_ADMIN_TOKENS`, the JSON configuration, `settings.json`, Console rotation and configuration import must be 32–512 characters from `A-Z a-z 0-9 . _ ~ -`. Custom protected-route header values use the same character set. A gateway with a shorter or otherwise invalid token now refuses to start. Because `/data/platform/settings.json` overrides environment tokens, recover by stopping the gateway and replacing `auth.adminToken` there with a compliant value, or delete that field and supply a compliant environment token. Tokens generated by `start.sh` and `deploy.sh` already comply.
+- **Caddy Admin API on a Unix socket.** When `GATEWAY_CADDY_ADMIN_ENDPOINT` is empty, Caddy's Admin API now listens on `unix://<GATEWAY_STATE_DIR>/caddy-admin.sock` with mode `0600`, rather than TCP `127.0.0.1:2019`, so other processes in the same network namespace or on a host-network VM cannot reach it. Caddy's configuration autosave is disabled because the control plane persists desired state itself. Absolute socket paths are limited to 100 bytes. An existing `.env` that explicitly sets `http://127.0.0.1:2019` keeps the loopback TCP listener.
+- **Exposure values fail closed.** Only `public`, `protected` and `internal` are accepted (empty means `public`). The route API, routing rules, Docker bind and persisted route files reject other values instead of treating them as public. A persisted file that contains an unknown value now fails to load; correct the value in a backup copy before restoring. Docker labels with an unknown `exposure.mode` or an invalid `caddy.host` are skipped and reported in the container's route warning.
+- **Management hostname precedence.** The management route is rendered before user routes, and user routes for the same hostname are ignored, so a user route cannot shadow or capture management traffic.
+- **Compose project names.** The sample, socket-proxy sample and production Compose files now declare distinct project names (`caddy-reverse-proxy-sample`, `caddy-reverse-proxy-socket-proxy-sample`, and `vm`). Previously the samples shared the production project name `vm`, so a sample `down --volumes` could remove production resources. Production keeps `vm` for in-place upgrades. In the socket-proxy sample, the proxy is reachable only on an internal `gateway-control` network.
+- **Bounded environment integers.** `GATEWAY_AZURE_NSG_PRIORITY` must be 100–4096, `GATEWAY_HEALTH_TIMEOUT_SECONDS` 1–300 and `GATEWAY_RECONCILE_SECONDS` 1–86400; out-of-range values fail startup instead of being used.
+
+### Other Hardening
+
+- Caddy access logs delete the `X-Admin-Token` header and the configured custom gateway header before entries reach the log ring or stderr; Caddy itself continues to redact `Authorization` and `Cookie` values. Gateway token comparison is constant-time.
+- Management JSON requests are limited to 1 MiB (HTTP 413); configuration archives keep their 8 MiB limit. The management server sets read, idle and header-size limits. Unauthenticated mutations are rejected before waiting for the configuration lock.
+- Management responses set `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and a `frame-ancestors 'none'` Content Security Policy; `/api/*` responses are `Cache-Control: no-store`. A script CSP is not set because Alpine.js requires `unsafe-eval`.
+- Azure NSG reconciliation compares rules semantically (order-insensitive prefixes and ports, ignoring empty lists and read-only fields), so an unchanged rule is no longer rewritten on every reconcile.
+- Manual Docker binds require an exact container ID or name, or an unambiguous ID prefix of at least 12 characters. Generated resource IDs are unique within the process. Persisted JSON files also sync their directory after the atomic rename.
+- `deploy.sh` reports Azure CLI listing failures instead of showing empty choices, and treats `cloud-init status` exit code 2 (recoverable errors) as a warning. `start.sh` validates `WAIT_TIMEOUT` and pins its cleanup fallback image by digest.
 
 ## Dependency Upgrade And Configuration Fixes (2026-10-30)
 
-This is the current **source/local-build** baseline, not a published release. Neither `latest` nor a running deployment was changed. The September results below are historical, not verification of these changes.
+This was the source/local-build baseline before the [2026-12-03 refresh](#security-hardening-and-dependency-refresh-2026-12-03), not a published release. Neither `latest` nor a running deployment was changed. The September results below are historical, not verification of these changes.
 
 | Component | Selected version |
 |---|---|
@@ -213,18 +253,18 @@ JOSE-migration verification passed: patched Crypto JOSE/Azure KMS and Certificat
 
 ### Controlled Companion Builds
 
-The upstream socket-proxy release has not been rebuilt with the required fixes, and upstream httpbin 2.26.0 still contains an older Go toolchain. The repository therefore provides [Dockerfile.socket-proxy](../deploy/vm/Dockerfile.socket-proxy) and [Dockerfile.httpbin](../deploy/vm/Dockerfile.httpbin). The proxy copies the entrypoint and ACL template from digest-pinned upstream v0.5.0 onto digest-pinned HAProxy 3.4.7/Alpine 3.24.3. It preserves all upstream application permission defaults, command, root user and stop signal; it does not copy the old vulnerable runtime libraries. Httpbin is rebuilt from versioned Go source with Go 1.27.3 on Alpine 3.24.3 and still runs as UID/GID 65532.
+The upstream socket-proxy release has not been rebuilt with the required fixes, and upstream httpbin 2.26.0 still contains an older Go toolchain. The repository therefore provides [Dockerfile.socket-proxy](../deploy/vm/Dockerfile.socket-proxy) and [Dockerfile.httpbin](../deploy/vm/Dockerfile.httpbin). The proxy copies the entrypoint and ACL template from digest-pinned upstream v0.5.0 onto digest-pinned HAProxy 3.4.9/Alpine 3.24.4. It preserves all upstream application permission defaults, command, root user and stop signal; it does not copy the old vulnerable runtime libraries. Httpbin is rebuilt from versioned Go source with Go 1.27.4 on Alpine 3.24.4 and still runs as UID/GID 65532.
 
 Build on a development machine for the deployment architecture:
 
 ```sh
 make docker-build-companions
-docker save -o gateway-companions-20261030.tar \
-  caddy-reverse-proxy-socket-proxy:0.5.0-haproxy3.4.7 \
-  caddy-reverse-proxy-httpbin:2.26.0-go1.27.3
+docker save -o gateway-companions-20261203.tar \
+  caddy-reverse-proxy-socket-proxy:0.5.0-haproxy3.4.9 \
+  caddy-reverse-proxy-httpbin:2.26.0-go1.27.4
 ```
 
-Transfer the archive through an approved channel, then `docker load -i gateway-companions-20261030.tar` on the target host. The production Compose profile deliberately has **no build step** and uses `pull_policy: never` for the proxy: preload the approved image before starting it. An approved registry image may be selected with `SOCKET_PROXY_IMAGE`, but it must also be pulled beforehand. Sample profiles have local build definitions; `SOCKET_PROXY_IMAGE` and `HTTPBIN_IMAGE` override their tags. The normal multi-architecture publisher still publishes only the gateway, not these companion images.
+Transfer the archive through an approved channel, then `docker load -i gateway-companions-20261203.tar` on the target host. The production Compose profile deliberately has **no build step** and uses `pull_policy: never` for the proxy: preload the approved image before starting it. An approved registry image may be selected with `SOCKET_PROXY_IMAGE`, but it must also be pulled beforehand. Sample profiles have local build definitions; `SOCKET_PROXY_IMAGE` and `HTTPBIN_IMAGE` override their tags. The normal multi-architecture publisher still publishes only the gateway, not these companion images.
 
 ### Configuration Update Safety
 
@@ -266,30 +306,30 @@ Next smallest step: resolve or explicitly review these upstream exceptions, then
 |---|---|---|
 | `GATEWAY_PROFILE` | `vm` | Deployment profile. `vm` is the only supported value. |
 | `GATEWAY_DEPLOYMENT_MODE` | `container-socket` | UI/runtime deployment identity: `container-socket` or `azure-vm`. The launchers set this explicitly. |
-| `GATEWAY_ADMIN_TOKEN` | `change-me` | Admin token for the management API and protected routes. Replace this before real deployment. |
-| `GATEWAY_ADMIN_TOKENS` | empty | Optional comma-separated token allowlist for multiple operators. |
+| `GATEWAY_ADMIN_TOKEN` | `change-me` | Admin token for the management API and protected routes. Must be 32–512 characters from `A-Z a-z 0-9 . _ ~ -`; the sample value is rejected by the control plane and replaced by `start.sh`. |
+| `GATEWAY_ADMIN_TOKENS` | empty | Optional comma-separated token allowlist for multiple operators. Each token follows the same policy. |
 | `GATEWAY_AUTH_REQUIRED` | `true` | Enables token authentication for `/api/*`. |
-| `GATEWAY_RECONCILE_SECONDS` | `30` | Periodic reconcile interval in seconds. Background runs use the applied snapshot even while drafts are pending; only manual Apply activates drafts. |
+| `GATEWAY_RECONCILE_SECONDS` | `30` | Periodic reconcile interval in seconds (1–86400). Background runs use the applied snapshot even while drafts are pending; only manual Apply activates drafts. |
 | `GATEWAY_CONFIG_FILE` | `/config/platform.example.json` | JSON platform config inside the container. Environment variables override it. |
 | `GATEWAY_ROUTES_FILE` | `/data/platform/routes.json` | Writable v3 envelope containing desired/applied v2 resources and their revisions. Legacy routes and Docker binds use the compatibility adapter. |
 | `GATEWAY_STATE_DIR` | `/data/platform` | Platform state directory. |
 | `GATEWAY_CADDY_DATA_DIR` | `/data/caddy` | Caddy certificate/runtime data. Persist this in production. |
 | `GATEWAY_CERTIFICATE_FILE` | `/data/platform/certificate.json` | Console-managed certificate settings. Stored atomically and created with mode `0600` on POSIX filesystems. |
-| `GATEWAY_INTERNAL_SOURCE_RANGES` | RFC1918, loopback, IPv6 private/link-local | Comma-separated IP/CIDR ranges permitted to use `internal` routes. |
+| `GATEWAY_INTERNAL_SOURCE_RANGES` | RFC1918, loopback, IPv6 private/link-local | Comma-separated IP/CIDR ranges permitted to use `internal` routes. Connections relayed by Docker's userland proxy (for example host-loopback connections, or IPv6 clients reaching an IPv4-only published port) appear to come from the Docker bridge gateway inside `172.16.0.0/12`; narrow this list or disable `userland-proxy` when `internal` routes are reachable through published ports. |
 
 ## Listeners And Management Access
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `GATEWAY_CONTROL_LISTEN` | `:8080` | Management API/UI listener inside the container. |
+| `GATEWAY_CONTROL_LISTEN` | `:8080` | Management API/UI listener inside the container. The all-interfaces default is intentional so Docker can publish it; publish it only on host loopback. |
 | `GATEWAY_MANAGEMENT_HOST` | empty | Optional public hostname for the management UI through Caddy on 80/443. Static login assets are public; `/api/*` requires API authentication. Participates in Azure DNS/NSG reconciliation. |
 | `GATEWAY_HTTP_LISTEN` | `:80` | Caddy HTTP listener inside the container. |
 | `GATEWAY_HTTPS_LISTEN` | `:443` | Caddy HTTPS listener inside the container. |
-| `GATEWAY_CADDY_ADMIN_ENDPOINT` | `http://127.0.0.1:2019` | Local Caddy Admin API endpoint. Keep it loopback-only. |
+| `GATEWAY_CADDY_ADMIN_ENDPOINT` | `unix://<GATEWAY_STATE_DIR>/caddy-admin.sock` | Local Caddy Admin API endpoint. The default Unix socket is mode `0600`. An explicit `http://` value must stay loopback-only. |
 
 Default recommendation: leave `GATEWAY_MANAGEMENT_HOST` empty and access the UI through SSH tunnel, VPN, Bastion, Tailscale, or WireGuard.
 
-A management hostname requires `auth.required=true` and at least one admin token; rendering fails otherwise. Caddy preserves credentials only on its internally generated loopback management proxy. Ordinary protected routes still strip gateway credentials before forwarding to business upstreams. A generic HTTP 503 displays an error without clearing the Console token; 401 requires login again.
+A management hostname requires `auth.required=true` and at least one admin token; rendering fails otherwise. The management route takes precedence over user routes, and user routes for the same hostname are not rendered. Management responses carry anti-framing, `nosniff` and `no-referrer` headers, and JSON request bodies are limited to 1 MiB. Caddy preserves credentials only on its internally generated loopback management proxy. Ordinary protected routes still strip gateway credentials before forwarding to business upstreams. A generic HTTP 503 displays an error without clearing the Console token; 401 requires login again.
 
 HTTP and HTTPS listeners use separate Caddy servers, including custom ports. Conflicting protocols on overlapping endpoints are rejected. HTTPS routes redirect from the default HTTP listener to their actual TLS port, after explicit HTTP routes have been evaluated.
 
@@ -302,7 +342,7 @@ The Console composes a route from a Listener, Backend Pool, and Routing Rule:
 - A backend address controls where Caddy connects; it does not change the incoming HTTP `Host` by default. Leave **Backend Host header** empty for applications that route on the frontend hostname. Set it to `ex.example.com` when proxying to an external virtual host that expects that hostname.
 - An empty route path prefix or `/` matches every path on the listener; both are stored as an empty prefix and cannot coexist as separate root rules on one listener. `/api` matches `/api` and `/api/...`; Caddy preserves that prefix when forwarding upstream.
 - The health path is optional. Empty uses `health.defaultPath`, which defaults to `/`. HTTP 2xx and 3xx responses are healthy. If `/` returns 404, enter a real readiness path such as `/healthz`. Probe failure marks status only; it does not stop proxying or withdraw DNS.
-- `public` permits any client that can reach the listener, subject to the global security baseline. `protected` additionally requires an enabled gateway token header. `internal` accepts only direct client IPs in `gateway.internalSourceRanges` and does not participate in managed public DNS/NSG reconciliation.
+- `public` permits any client that can reach the listener, subject to the global security baseline. `protected` additionally requires an enabled gateway token header. `internal` accepts only direct client IPs in `gateway.internalSourceRanges` and does not participate in managed public DNS/NSG reconciliation. Any other exposure value is rejected rather than treated as public.
 - Caddy's HTTP reverse proxy automatically handles WebSocket Upgrade requests over HTTP or HTTPS. No routing-rule WebSocket switch is required.
 
 Listener, backend-pool, routing-rule, legacy-route, and Docker-bind mutations are persisted as drafts. They do not activate those changes until **Apply pending changes** is selected. Multiple edits can be prepared as one batch. `/api/status` exposes `routingChangesPending` by comparing desired and applied revisions. Manual `POST /api/reconcile` confirms only the snapshot that Caddy accepted; a newer draft remains pending. Startup, periodic reconciliation, certificate, security-policy, and token reloads use the applied snapshot. Discovery and health checks for that snapshot continue while a draft is pending.
@@ -313,7 +353,7 @@ Health probes use at most 8 concurrent requests and a 10-second budget per round
 
 ## Runtime Logs
 
-The **Logs** page combines recent gateway/Caddy runtime entries from `GET /api/logs` with persisted configuration audit events from `GET /api/audit`. Entries can be filtered by level or source and searched by message or structured fields. Runtime entries are held in a bounded in-memory ring: at most 1,000 entries, 8 MiB of serialized entry data in total, and 64 KiB per input line. The oldest entries are evicted when either limit is reached, and all runtime entries are cleared whenever the gateway process restarts. They are intended for recent diagnosis, not durable log retention. Audit reads scan backwards in 64 KiB blocks until enough valid records are found, preserving chronological order and skipping malformed lines; a line larger than 1 MiB returns an error. Audit history is not automatically rotated or deleted and should be managed as part of host disk retention. The API returns structured runtime messages only and does not provide arbitrary file access.
+The **Logs** page combines recent gateway/Caddy runtime entries from `GET /api/logs` with persisted configuration audit events from `GET /api/audit`. Entries can be filtered by level or source and searched by message or structured fields. Runtime entries are held in a bounded in-memory ring: at most 1,000 entries, 8 MiB of serialized entry data in total, and 64 KiB per input line. The oldest entries are evicted when either limit is reached, and all runtime entries are cleared whenever the gateway process restarts. They are intended for recent diagnosis, not durable log retention. Audit reads scan backwards in 64 KiB blocks until enough valid records are found, preserving chronological order and skipping malformed lines; a line larger than 1 MiB returns an error. When the active audit file would exceed 10 MiB it is renamed to `<file>.1`, replacing the previous generation; reads span both files and return at most 500 events. Older history is not retained beyond that generation, so archive it externally if longer retention is required. The API returns structured runtime messages only and does not provide arbitrary file access.
 
 The source filter defaults to **Routing activity**. This view includes Caddy HTTP access events alongside persisted audit events for routes, listeners, backend pools, routing rules, configuration imports, and reconciliation, plus routing-related reconcile warnings or errors. An access-event summary shows client IP, method and destination, matched listener, routing rule, selected backend pool and actual upstream, response status, and duration. Expand **Details** for the complete structured request fields; Caddy redacts credential headers by default. A successful runtime `reconcile complete` entry is omitted when the persisted `audit: reconcile.complete` record represents the same operation, avoiding the common duplicate. Select **All sources** or an exact source to inspect other Caddy and control-plane logs. Filtering changes only the Console view; it does not delete records. Route and reconciliation audit events survive restarts when audit persistence is enabled, while HTTP access events and other `gateway/*` or `caddy/*` runtime entries do not.
 
@@ -422,7 +462,7 @@ The `vm` profile imports these labels from running containers.
 | `caddy.port` | No | `8080` | Upstream container port. |
 | `caddy.health_path` | No | `/healthz` | Upstream HTTP health-check path. |
 | `caddy.websocket` | No | `true` | Legacy compatibility hint. Caddy proxies WebSocket upgrades automatically; the generated proxy configuration does not require this flag. |
-| `exposure.mode` | No | `public` | One of `public`, `protected`, `internal`. |
+| `exposure.mode` | No | `public` | One of `public`, `protected`, `internal`. Other values skip the automatic route and report a warning. |
 
 Containers without `caddy.enable=true` are still shown in discovery. The gateway container itself is excluded. The UI can also bind a discovered container manually; manual bindings require an explicit container port and upstream protocol, are saved as explicit routes, and do not require labels.
 
@@ -451,8 +491,8 @@ Use `make compose-up-proxy` when you want Docker discovery through a restricted 
 | `GATEWAY_AZURE_DNS_ZONES` | empty | JSON array of `{name,resourceGroup}` entries. Hostnames use the longest matching zone suffix. |
 | `GATEWAY_AZURE_NSG_RESOURCE_GROUP` | `GATEWAY_AZURE_RESOURCE_GROUP` | Resource group containing the Network Security Group. |
 | `GATEWAY_AZURE_NSG_NAME` | empty | Network Security Group name for VM public-listener inbound rule reconciliation. |
-| `GATEWAY_AZURE_NSG_PRIORITY` | `120` | Priority for the managed VM NSG allow rule. |
-| `GATEWAY_AZURE_NSG_SOURCE_PREFIXES` | `*` | Comma-separated source CIDR prefixes for the managed VM NSG allow rule. |
+| `GATEWAY_AZURE_NSG_PRIORITY` | `120` | Priority for the managed VM NSG allow rule (100–4096). |
+| `GATEWAY_AZURE_NSG_SOURCE_PREFIXES` | `*` | Comma-separated source CIDR prefixes for the managed VM NSG allow rule. `*` is intentional for public ingress and ACME HTTP-01; restrict it only when every client and the ACME validation path are known. |
 | `GATEWAY_PUBLIC_IP_ADDRESS` | empty | Required VM public IPv4 address when DNS management has public routes. Egress IP discovery is intentionally not used. |
 
 Required Managed Identity roles:

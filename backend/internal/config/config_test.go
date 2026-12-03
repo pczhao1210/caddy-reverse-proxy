@@ -180,6 +180,86 @@ func TestValidateConfigRejectsNonLoopbackCaddyAdminEndpoint(t *testing.T) {
 	}
 }
 
+func TestLoadDefaultsCaddyAdminToStateUnixSocket(t *testing.T) {
+	stateDir := t.TempDir()
+	t.Setenv("GATEWAY_CONFIG_FILE", "")
+	t.Setenv("GATEWAY_STATE_DIR", stateDir)
+	t.Setenv("GATEWAY_CERTIFICATE_FILE", filepath.Join(stateDir, "certificate.json"))
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if want := "unix://" + filepath.Join(stateDir, "caddy-admin.sock"); cfg.Gateway.CaddyAdminEndpoint != want {
+		t.Fatalf("CaddyAdminEndpoint = %q, want %q", cfg.Gateway.CaddyAdminEndpoint, want)
+	}
+	for _, endpoint := range []string{"unix://relative/caddy.sock", "unix:///" + strings.Repeat("a", 120)} {
+		cfg.Gateway.CaddyAdminEndpoint = endpoint
+		if err := validateConfig(cfg); err == nil {
+			t.Fatalf("validateConfig(%q) error = nil, want unix socket validation error", endpoint)
+		}
+	}
+}
+
+func TestValidateConfigRejectsUnsafeGatewayTokens(t *testing.T) {
+	valid := strings.Repeat("a1B2-_.~", 4)
+	for name, mutate := range map[string]func(*model.AppConfig){
+		"short admin token":       func(cfg *model.AppConfig) { cfg.Auth.AdminToken = "short-token" },
+		"wildcard admin token":    func(cfg *model.AppConfig) { cfg.Auth.AdminToken = valid + "*" },
+		"placeholder admin token": func(cfg *model.AppConfig) { cfg.Auth.AdminTokens = []string{"{http.request.header.X-Probe}" + valid} },
+		"space in admin token":    func(cfg *model.AppConfig) { cfg.Auth.AdminTokens = []string{valid + " x"} },
+		"wildcard header value": func(cfg *model.AppConfig) {
+			cfg.Auth.ProtectedRoutes.AdditionalHeaderName, cfg.Auth.ProtectedRoutes.AdditionalHeaderValue = "X-Gateway-Token", "*"
+		},
+		"reserved header name": func(cfg *model.AppConfig) {
+			cfg.Auth.ProtectedRoutes.AdditionalHeaderName, cfg.Auth.ProtectedRoutes.AdditionalHeaderValue = "authorization", valid
+		},
+		"invalid header name": func(cfg *model.AppConfig) {
+			cfg.Auth.ProtectedRoutes.AdditionalHeaderName, cfg.Auth.ProtectedRoutes.AdditionalHeaderValue = "X Gateway", valid
+		},
+		"header name without value": func(cfg *model.AppConfig) { cfg.Auth.ProtectedRoutes.AdditionalHeaderName = "X-Gateway-Token" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := defaults()
+			cfg.Gateway.CaddyAdminEndpoint = "http://127.0.0.1:2019"
+			mutate(&cfg)
+			err := validateConfig(cfg)
+			if err == nil {
+				t.Fatal("validateConfig() error = nil, want token validation error")
+			}
+			if strings.Contains(err.Error(), valid) {
+				t.Fatalf("validation error leaked the secret: %v", err)
+			}
+		})
+	}
+
+	cfg := defaults()
+	cfg.Gateway.CaddyAdminEndpoint = "http://127.0.0.1:2019"
+	cfg.Auth.AdminToken = valid
+	cfg.Auth.AdminTokens = []string{strings.Repeat("z", 64)}
+	cfg.Auth.ProtectedRoutes.AdditionalHeaderName = "X-Gateway-Token"
+	cfg.Auth.ProtectedRoutes.AdditionalHeaderValue = valid
+	if err := validateConfig(cfg); err != nil {
+		t.Fatalf("validateConfig() error = %v", err)
+	}
+}
+
+func TestApplyEnvRejectsOutOfRangeIntegers(t *testing.T) {
+	for name, value := range map[string]string{
+		"GATEWAY_AZURE_NSG_PRIORITY":     "4294967396",
+		"GATEWAY_HEALTH_TIMEOUT_SECONDS": "100000",
+		"GATEWAY_RECONCILE_SECONDS":      "soon",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, value)
+			cfg := defaults()
+			if err := applyEnv(&cfg); err == nil || !strings.Contains(err.Error(), name) {
+				t.Fatalf("applyEnv() error = %v, want %s range error", err, name)
+			}
+		})
+	}
+}
+
 func TestValidateConfigRejectsInvalidInternalSourceRange(t *testing.T) {
 	cfg := defaults()
 	cfg.Gateway.InternalSourceRanges = []string{"not-a-network"}

@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -347,9 +346,7 @@ func (m *Manager) reconcileNSG(ctx context.Context, destinationPorts []int) (int
 		if !m.ownsNSGRule(existing.SecurityRule) {
 			return 0, 0, fmt.Errorf("NSG rule %s is not owned by this gateway", name)
 		}
-		current := *existing.Properties
-		current.ProvisioningState = nil
-		if reflect.DeepEqual(current, *properties) {
+		if nsgRuleMatches(existing.Properties, properties) {
 			return 1, 0, nil
 		}
 	} else if !isNotFound(err) {
@@ -365,6 +362,66 @@ func (m *Manager) reconcileNSG(ctx context.Context, destinationPorts []int) (int
 		return 0, 0, fmt.Errorf("wait for NSG rule %s: %w", name, err)
 	}
 	return 1, 0, nil
+}
+
+// nsgRuleMatches compares the managed rule semantically. Azure returns empty
+// arrays, read-only fields, and reordered port lists that must not force a write.
+func nsgRuleMatches(current, desired *armnetwork.SecurityRulePropertiesFormat) bool {
+	if current == nil || desired == nil {
+		return false
+	}
+	return deref(current.Description) == deref(desired.Description) &&
+		deref(current.Protocol) == deref(desired.Protocol) &&
+		deref(current.Access) == deref(desired.Access) &&
+		deref(current.Direction) == deref(desired.Direction) &&
+		deref(current.Priority) == deref(desired.Priority) &&
+		sameStringSet(nsgValues(current.SourceAddressPrefix, current.SourceAddressPrefixes), nsgValues(desired.SourceAddressPrefix, desired.SourceAddressPrefixes)) &&
+		sameStringSet(nsgValues(current.SourcePortRange, current.SourcePortRanges), nsgValues(desired.SourcePortRange, desired.SourcePortRanges)) &&
+		sameStringSet(nsgValues(current.DestinationAddressPrefix, current.DestinationAddressPrefixes), nsgValues(desired.DestinationAddressPrefix, desired.DestinationAddressPrefixes)) &&
+		sameStringSet(nsgValues(current.DestinationPortRange, current.DestinationPortRanges), nsgValues(desired.DestinationPortRange, desired.DestinationPortRanges)) &&
+		len(current.SourceApplicationSecurityGroups) == len(desired.SourceApplicationSecurityGroups) &&
+		len(current.DestinationApplicationSecurityGroups) == len(desired.DestinationApplicationSecurityGroups)
+}
+
+func deref[T any](value *T) T {
+	var zero T
+	if value == nil {
+		return zero
+	}
+	return *value
+}
+
+func nsgValues(single *string, multiple []*string) []string {
+	values := make([]string, 0, len(multiple)+1)
+	if single != nil && *single != "" {
+		values = append(values, *single)
+	}
+	for _, value := range multiple {
+		if value != nil && *value != "" {
+			values = append(values, *value)
+		}
+	}
+	return values
+}
+
+func sameStringSet(left, right []string) bool {
+	counts := make(map[string]int, len(left))
+	for _, value := range left {
+		counts[strings.ToLower(value)]++
+	}
+	for _, value := range right {
+		key := strings.ToLower(value)
+		if counts[key] == 0 {
+			return false
+		}
+		counts[key]--
+	}
+	for _, count := range counts {
+		if count != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func nsgRuleProperties(cfg model.AzureConfig, destinationPorts []int) *armnetwork.SecurityRulePropertiesFormat {

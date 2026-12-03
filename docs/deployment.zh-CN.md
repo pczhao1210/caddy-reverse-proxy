@@ -13,7 +13,7 @@
 
 ## 通用准备
 
-[2026-10-30 源码升级](operations.zh-CN.md#依赖升级与配置修复2026-10-30) 尚未发布到 `latest`。使用生产 socket-proxy Compose 配置时，应在开发机按目标架构构建修复后的配套镜像，再预载入 VM，详见[受控配套镜像构建](operations.zh-CN.md#受控配套镜像构建)。该配置不会自动构建或拉取代理镜像。
+当前 `latest` 基于 [2026-10-30 基线](operations.zh-CN.md#依赖升级与配置修复2026-10-30)构建。[2026-12-03 安全加固与依赖刷新](operations.zh-CN.md#安全加固与依赖刷新2026-12-03)尚未发布；从当前源码构建部署前，请先阅读其中的不兼容变更与迁移步骤。使用生产 socket-proxy Compose 配置时，应在开发机按目标架构构建修复后的配套镜像，再预载入 VM，详见[受控配套镜像构建](operations.zh-CN.md#受控配套镜像构建)。该配置不会自动构建或拉取代理镜像。
 
 公开镜像可直接使用：
 
@@ -21,15 +21,15 @@
 docker pull pczhao1210/caddy-reverse-proxy:latest
 ```
 
-当前发布 digest 为 `sha256:0e75a5bbeccb3b9354516e757bb805803a501cf6cca03988028e03030aa94c52`。需要不可变部署时，使用 `pczhao1210/caddy-reverse-proxy@sha256:0e75a5bbeccb3b9354516e757bb805803a501cf6cca03988028e03030aa94c52`。
+2026-12-03 时 `latest` 解析为 `sha256:47e06850ff871b9af80cb6e031c9073c3f1535808e651097b01387a80858d892`。需要不可变部署时，请用 `docker buildx imagetools inspect pczhao1210/caddy-reverse-proxy:latest` 重新解析当前 digest，再固定为 `pczhao1210/caddy-reverse-proxy@<digest>`。
 
 生产环境需要：
 
 - 为每个公网域名设置指向入口静态公网 IP 的 A 记录。
 - 公网开放 TCP 80 和 443，供 HTTP 跳转、ACME HTTP-01 和 HTTPS 使用。
 - 持久化整个 `/data`，其中包含路由、审计日志和 Caddy 证书。
-- 使用高强度随机管理员令牌，不能保留 `change-me`。
-- 保持 8080 和 Caddy Admin API `127.0.0.1:2019` 不对互联网开放。
+- 使用高强度随机管理员令牌，不能保留 `change-me`：32–512 个 `A-Z a-z 0-9 . _ ~ -` 字符（自 2026-12-03 源码起强制）。
+- 保持 8080 和 Caddy Admin API 不对互联网开放。2026-12-03 源码默认使用状态目录下权限为 `0600` 的 Unix socket；旧镜像和显式 `http://` 配置使用回环地址 `127.0.0.1:2019`。
 
 ## 独立 Azure VM
 

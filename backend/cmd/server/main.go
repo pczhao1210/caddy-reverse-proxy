@@ -128,6 +128,11 @@ func main() {
 		Addr:              cfg.Control.Listen,
 		Handler:           apiServer.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
+		// Configuration archives are capped at 8 MiB; 60s accommodates slow links
+		// without letting idle request bodies hold connections indefinitely.
+		ReadTimeout:    60 * time.Second,
+		IdleTimeout:    120 * time.Second,
+		MaxHeaderBytes: 64 << 10,
 	}
 
 	go func() {

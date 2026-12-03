@@ -2,8 +2,10 @@ package persistence
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 )
 
 func WriteJSON(path string, value any, directoryMode os.FileMode) error {
@@ -30,5 +32,22 @@ func WriteJSON(path string, value any, directoryMode os.FileMode) error {
 	if err := temporary.Close(); err != nil {
 		return err
 	}
-	return os.Rename(temporary.Name(), path)
+	if err := os.Rename(temporary.Name(), path); err != nil {
+		return err
+	}
+	return syncDirectory(directory)
+}
+
+// syncDirectory makes the rename durable across a crash. Platforms or
+// filesystems that cannot sync directories report EINVAL and are tolerated.
+func syncDirectory(directory string) error {
+	handle, err := os.Open(directory)
+	if err != nil {
+		return err
+	}
+	defer handle.Close()
+	if err := handle.Sync(); err != nil && !errors.Is(err, syscall.EINVAL) && !errors.Is(err, os.ErrInvalid) {
+		return err
+	}
+	return nil
 }

@@ -1,5 +1,5 @@
 # Third-Party UI Assets
 
-- `alpine.min.js`: Alpine.js 3.17.5, MIT license, https://alpinejs.dev
-- Source: `alpinejs@3.17.5`, `package/dist/cdn.min.js` from https://registry.npmjs.org/alpinejs/-/alpinejs-3.17.5.tgz (downloaded with lifecycle scripts disabled).
-- SHA-256: `b4036e9e9ac22fa6f6ae1ba292e015e1f3e9c85d0d79e73e4c8eb9bb139b522e`.
+- `alpine.min.js`: Alpine.js 3.17.6, MIT license, https://alpinejs.dev
+- Source: `alpinejs@3.17.6`, `package/dist/cdn.min.js` from https://registry.npmjs.org/alpinejs/-/alpinejs-3.17.6.tgz (fetched directly without running lifecycle scripts; tarball verified against the registry `sha512-cUjW/G/rjIUy9o/XKnwHFOeQ3+k00p4gs+coaKMxA68Zhs3ZNpMsjTANA0ibsY3hP+9ZnvGVumQzsO1SUQeTRA==` integrity).
+- SHA-256: `ec12bbfe1107631b4947819a300ba3a10d648ce440902b66e791f97c044c23fe`.

@@ -159,13 +159,13 @@ func TestDNSCleanupOnlyDeletesOwnedRecordsConditionally(t *testing.T) {
 }
 
 func TestNSGOwnershipAndNoOpReconcile(t *testing.T) {
-	for _, mode := range []string{"unchanged", "changed", "missing", "foreign", "read-error", "delete", "missing-delete", "foreign-delete"} {
+	for _, mode := range []string{"unchanged", "azure-normalized", "changed", "changed-ports", "missing", "foreign", "read-error", "delete", "missing-delete", "foreign-delete"} {
 		t.Run(mode, func(t *testing.T) {
 			manager := &Manager{instanceID: "owner", cfg: model.AppConfig{Azure: model.AzureConfig{ResourceGroup: "rg", NetworkSecurityGroupName: "edge"}}}
 			writes := 0
 			client, err := armnetwork.NewSecurityRulesClient("subscription", testTokenCredential{}, &arm.ClientOptions{ClientOptions: azcore.ClientOptions{Transport: testTransport(func(request *http.Request) (*http.Response, error) {
 				wantPath := "/subscriptions/subscription/resourceGroups/rg/providers/Microsoft.Network/networkSecurityGroups/edge/securityRules/" + manager.nsgRuleName()
-				if request.URL.Path != wantPath || request.URL.Query().Get("api-version") != "2026-03-01" {
+				if request.URL.Path != wantPath || request.URL.Query().Get("api-version") != "2026-05-01" {
 					t.Fatalf("unexpected NSG SDK request: %s", request.URL)
 				}
 				if request.Method == http.MethodGet {
@@ -182,6 +182,17 @@ func TestNSGOwnershipAndNoOpReconcile(t *testing.T) {
 					}
 					if mode == "changed" {
 						properties.Priority = to.Ptr[int32](500)
+					}
+					if mode == "changed-ports" {
+						properties.DestinationPortRanges = []*string{to.Ptr("80"), to.Ptr("8443")}
+					}
+					if mode == "azure-normalized" {
+						properties.DestinationPortRanges = []*string{to.Ptr("443"), to.Ptr("80")}
+						properties.SourceAddressPrefixes = []*string{}
+						properties.DestinationAddressPrefixes = []*string{}
+						properties.SourcePortRanges = []*string{}
+						properties.SourceApplicationSecurityGroups = []*armnetwork.ApplicationSecurityGroup{}
+						properties.ProvisioningState = to.Ptr(armnetwork.ProvisioningStateSucceeded)
 					}
 					return sdkResponse(request, 200, armnetwork.SecurityRule{Properties: properties}), nil
 				}
@@ -217,7 +228,7 @@ func TestNSGOwnershipAndNoOpReconcile(t *testing.T) {
 				t.Fatalf("unexpected error: %v", err)
 			}
 			wantWrites := 0
-			if mode == "changed" || mode == "missing" || mode == "delete" {
+			if mode == "changed" || mode == "changed-ports" || mode == "missing" || mode == "delete" {
 				wantWrites = 1
 			}
 			if writes != wantWrites {

@@ -8,7 +8,7 @@ The platform container is a public edge gateway. Only ports 80 and 443 should be
 
 ## Management API
 
-The implementation protects management API calls with an admin token or comma-separated token allowlist. Production deployments should move to Entra ID/OIDC. Until then, set `GATEWAY_ADMIN_TOKEN` or `GATEWAY_ADMIN_TOKENS` to long random values and avoid exposing port 8080 publicly. Every token must be 32–512 characters from `A-Z a-z 0-9 . _ ~ -`; the gateway refuses to start with any other configured token, and token comparison is constant-time. Caddy access logs drop the gateway token headers.
+The lightweight management API uses an admin token or token allowlist. An SSH tunnel is a transport boundary, not a replacement for API authentication. Bind both tunnel endpoints to loopback, restrict SSH sources, retain the Caddy Admin Unix socket and isolate untrusted Docker peers. Do not give application users a management token. Set `GATEWAY_ADMIN_TOKEN` or `GATEWAY_ADMIN_TOKENS` to random values (32–512 characters from `A-Z a-z 0-9 . _ ~ -`). Invalid tokens are rejected, token comparison is constant-time and Caddy access logs drop gateway token headers.
 
 The Console **Settings** page can rotate the admin token. Rotation takes effect immediately and invalidates the old token only after Caddy accepts the configuration and settings are persisted. An uncommitted update returns HTTP 503 and retains the previous management credentials; failed runtime restoration is reported and requires operator attention. Console-managed settings are stored in `/data/platform/settings.json` with mode `0600`; the file contains the token in the form required for authentication. Protect the persistent disk, backups, and all of `/data` as secret-bearing state.
 

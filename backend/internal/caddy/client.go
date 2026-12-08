@@ -59,8 +59,8 @@ func (c *Client) Load(ctx context.Context, config []byte) error {
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		body, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
-		return fmt.Errorf("load caddy config returned %s: %s", response.Status, strings.TrimSpace(string(body)))
+		// Module diagnostics may echo credential-bearing configuration.
+		return fmt.Errorf("load caddy config returned HTTP %d; inspect restricted runtime logs", response.StatusCode)
 	}
 	return nil
 }

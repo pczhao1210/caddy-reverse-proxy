@@ -16,6 +16,7 @@ type storeSnapshot struct {
 	staged       bool
 	revision     uint64
 	applied      Snapshot
+	previous     *Snapshot
 	listeners    []model.Listener
 	backendPools []model.BackendPool
 	routingRules []model.RoutingRule
@@ -728,6 +729,7 @@ func (s *Store) snapshotLocked() storeSnapshot {
 		staged:       s.staged,
 		revision:     s.revision,
 		applied:      s.applied,
+		previous:     s.previous,
 		listeners:    append([]model.Listener(nil), s.listeners...),
 		backendPools: cloneBackendPools(s.backendPools),
 		routingRules: cloneRoutingRules(s.routingRules),
@@ -739,6 +741,7 @@ func (s *Store) restoreLocked(snapshot storeSnapshot) {
 	s.staged = snapshot.staged
 	s.revision = snapshot.revision
 	s.applied = snapshot.applied
+	s.previous = snapshot.previous
 	s.listeners = snapshot.listeners
 	s.backendPools = snapshot.backendPools
 	s.routingRules = snapshot.routingRules

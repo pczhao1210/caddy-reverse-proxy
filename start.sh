@@ -77,6 +77,12 @@ require_docker() {
   docker info >/dev/null 2>&1 || fail "Docker daemon is not reachable."
 }
 
+build_image() {
+  docker build -f "$ROOT_DIR/backend/Dockerfile" -t "$IMAGE" \
+    --build-arg "GATEWAY_BUILD_VERSION=$(git -C "$ROOT_DIR" describe --tags --always --dirty 2>/dev/null || printf devel)" \
+    --build-arg "GATEWAY_BUILD_COMMIT=$(git -C "$ROOT_DIR" rev-parse --verify HEAD 2>/dev/null || printf unknown)" "$ROOT_DIR"
+}
+
 ensure_image() {
   case "$IMAGE" in
     */*)
@@ -88,7 +94,7 @@ ensure_image() {
         return
       fi
       printf 'Building %s...\n' "$IMAGE"
-      docker build -f "$ROOT_DIR/backend/Dockerfile" -t "$IMAGE" "$ROOT_DIR"
+      build_image
       ;;
   esac
 }
@@ -269,7 +275,7 @@ case "$command_name" in
   build)
     require_docker
     printf 'Building %s...\n' "$IMAGE"
-    docker build -f "$ROOT_DIR/backend/Dockerfile" -t "$IMAGE" "$ROOT_DIR"
+    build_image
     ;;
   push)
     require_docker

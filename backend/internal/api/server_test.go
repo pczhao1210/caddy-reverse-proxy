@@ -170,9 +170,12 @@ func TestCertificateArchiveAPIGuards(t *testing.T) {
 	}
 }
 
-func (r *testCertificateReconciler) Sync(context.Context) model.ReconcileResult {
+func (r *testCertificateReconciler) SyncSnapshot(_ context.Context, _ *model.AppConfig, snapshot routes.Snapshot, commit func(routes.Snapshot) error) model.ReconcileResult {
 	r.syncCalls++
-	return model.ReconcileResult{CaddyLoaded: true}
+	if err := commit(snapshot); err != nil {
+		return model.ReconcileResult{Error: "persist applied configuration: " + err.Error()}
+	}
+	return model.ReconcileResult{CaddyLoaded: true, Committed: true}
 }
 
 func (r *testCertificateReconciler) SyncWithoutPendingRoutingChanges(context.Context) model.ReconcileResult {
@@ -334,6 +337,7 @@ func TestConfigurationBundleImportPersistsOnlyAfterManualApply(t *testing.T) {
 	}).Handler()
 
 	importedSettings := currentSettings
+	importedSettings.Auth.Required = false
 	importedSettings.Security.MaxRequestBodyBytes = 3 * 1024 * 1024
 	importedCertificate := model.CertificateConfig{Issuer: "letsencrypt", Email: "imported@example.com", Subjects: []string{"imported.example.com"}}
 	data, err := appconfig.ExportConfigurationBundle(
@@ -396,6 +400,11 @@ func TestConfigurationBundleImportPersistsOnlyAfterManualApply(t *testing.T) {
 	if certificateStore.certificate.Email != importedCertificate.Email || certificateStore.certificate.DNSChallenge.Azure.ClientSecret != "target-certificate-secret" {
 		t.Fatalf("persisted certificate policy = %#v", certificateStore.certificate)
 	}
+	anonymous := httptest.NewRecorder()
+	handler.ServeHTTP(anonymous, httptest.NewRequest(http.MethodGet, "/api/status", nil))
+	if !settingsStore.settings.Auth.Required || anonymous.Code != http.StatusUnauthorized {
+		t.Fatal("import downgraded target management authentication")
+	}
 }
 
 func TestConfigurationBundleApplyPersistenceFailureKeepsDraftAndRollsBack(t *testing.T) {
@@ -431,7 +440,7 @@ func TestConfigurationBundleApplyPersistenceFailureKeepsDraftAndRollsBack(t *tes
 	})
 	response := httptest.NewRecorder()
 	server.Handler().ServeHTTP(response, authenticatedRequest(http.MethodPost, "/api/reconcile", "", "old-token-0123456789abcdefghijklmnopqr"))
-	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "persist imported configuration") {
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "certificate disk full") {
 		t.Fatalf("POST reconcile status = %d, body = %s", response.Code, response.Body.String())
 	}
 	if !reconciler.routingPending || !server.configurationImportPending() {
@@ -687,6 +696,9 @@ type transactionLoader struct {
 }
 
 func (l *transactionLoader) Config(ctx context.Context) ([]byte, error) {
+	if l.active == nil {
+		return []byte(`{}`), ctx.Err()
+	}
 	return bytes.Clone(l.active), ctx.Err()
 }
 
@@ -700,6 +712,10 @@ func (l *transactionLoader) Load(ctx context.Context, data []byte) error {
 		return errors.New("injected reload failure")
 	}
 	l.active = bytes.Clone(data)
+	if fault == "restore-failure" {
+		l.fault = "load"
+		return errors.New("injected lost reload acknowledgment")
+	}
 	if fault == "acknowledgment" {
 		return errors.New("injected lost reload acknowledgment")
 	}
@@ -734,10 +750,14 @@ func (s *transactionCertificateStore) Save(value model.CertificateConfig) error 
 	return s.CertificateStore.Save(value)
 }
 
-type transactionAzureManager struct{ err string }
+type transactionAzureManager struct {
+	err   string
+	calls int
+}
 
 func (m *transactionAzureManager) Reconcile(context.Context, []model.RouteConfig) model.AzureResult {
-	return model.AzureResult{Error: m.err}
+	m.calls++
+	return model.AzureResult{Enabled: true, Error: m.err}
 }
 
 func TestLiveSettingsCommitPreservesRuntimePersistenceAndDrafts(t *testing.T) {

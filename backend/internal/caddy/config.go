@@ -40,7 +40,7 @@ func (r *Renderer) Render(input []model.RouteConfig) ([]byte, error) {
 	cfg := r.cfg
 	r.mu.RUnlock()
 
-	routeList := append([]model.RouteConfig{}, input...)
+	routeList, _ := cfg.Control.BusinessRoutes(input)
 	if err := validateHeaderMatcherSecrets(cfg.Auth); err != nil {
 		return nil, err
 	}
@@ -48,9 +48,7 @@ func (r *Renderer) Render(input []model.RouteConfig) ([]byte, error) {
 		if !cfg.Auth.Required || len(authTokens(cfg.Auth)) == 0 {
 			return nil, fmt.Errorf("management host requires API authentication and an admin token")
 		}
-		managementHost := normalizedHost(cfg.Control.ManagementHost)
-		filtered := make([]model.RouteConfig, 0, len(routeList)+1)
-		filtered = append(filtered, model.RouteConfig{
+		routeList = append(routeList, model.RouteConfig{
 			ID:       "management-ui",
 			Host:     cfg.Control.ManagementHost,
 			Exposure: "public",
@@ -62,13 +60,6 @@ func (r *Renderer) Render(input []model.RouteConfig) ([]byte, error) {
 				{Name: "management-ui", URL: "http://" + loopbackTarget(cfg.Control.Listen)},
 			},
 		})
-		for _, route := range routeList {
-			if normalizedHost(route.Host) == managementHost {
-				continue
-			}
-			filtered = append(filtered, route)
-		}
-		routeList = filtered
 	}
 	sort.SliceStable(routeList, func(left int, right int) bool {
 		leftHost := strings.ToLower(routeList[left].Host)
@@ -87,6 +78,13 @@ func (r *Renderer) Render(input []model.RouteConfig) ([]byte, error) {
 	servers := make(map[string]any)
 	protocols := make(map[string]string)
 	ensureServer := func(address, protocol string) (map[string]any, error) {
+		_, port, err := net.SplitHostPort(address)
+		if err == nil {
+			number, _ := strconv.Atoi(port)
+			if cfg.ManagementPort(number) {
+				return nil, fmt.Errorf("listener port %s is reserved for gateway management", port)
+			}
+		}
 		for existing, existingProtocol := range protocols {
 			if existingProtocol != protocol && listenerAddressesOverlap(existing, address) {
 				return nil, fmt.Errorf("listener %s conflicts with %s on %s", address, existingProtocol, existing)
@@ -231,6 +229,7 @@ func wildcardCertificateCoversHost(subjects []string, host string) bool {
 	if host == "" || strings.HasPrefix(host, "*.") {
 		return false
 	}
+
 	for _, subject := range subjects {
 		subject = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(subject)), ".")
 		if !strings.HasPrefix(subject, "*.") {
@@ -243,6 +242,19 @@ func wildcardCertificateCoversHost(subjects []string, host string) bool {
 		}
 	}
 	return false
+}
+
+// CertificateSubjects is local automation intent, not the certificate inventory.
+func CertificateSubjects(cfg model.AppConfig, business []model.RouteConfig) []string {
+	subjects := append([]string(nil), cfg.Gateway.Certificate.Subjects...)
+	for _, route := range cfg.Control.CloudRoutes(business) {
+		if route.Enabled && (route.ListenerProtocol == "https" || route.ListenerProtocol == "" && route.HTTPS) &&
+			!wildcardCertificateCoversHost(cfg.Gateway.Certificate.Subjects, route.Host) {
+			subjects = appendUnique(subjects, strings.TrimSuffix(strings.ToLower(route.Host), "."))
+		}
+	}
+	sort.Strings(subjects)
+	return subjects
 }
 
 func renderRoute(route model.RouteConfig, auth model.AuthConfig, security model.SecurityConfig, internalSourceRanges []string) ([]map[string]any, error) {
@@ -622,10 +634,6 @@ func redactedLogFields(auth model.AuthConfig) map[string]any {
 		fields["request>headers>"+http.CanonicalHeaderKey(name)] = map[string]any{"filter": "delete"}
 	}
 	return fields
-}
-
-func normalizedHost(host string) string {
-	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
 }
 
 func tlsAutomation(cfg model.CertificateConfig) map[string]any {

@@ -21,17 +21,19 @@ help:
 	@printf '%s\n' '  compose-prod-down Stop the production VM gateway stack'
 	@printf '%s\n' '  azure-vm-deploy Interactively deploy a standalone Azure VM gateway'
 	@printf '%s\n' '  container-deploy Deploy only the gateway container on this machine'
-	@printf '%s\n' '  test-e2e      Exercise Caddy routing with the sample VM stack'
+	@printf '%s\n' '  test-e2e      Verify draft and applied traffic with a disposable Compose project'
 	@printf '%s\n' '  compose-down  Stop the VM profile sample stack'
 
 test:
 	docker run --rm -v "$$(pwd)/$(BACKEND_DIR):/src" -w /src golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 go test ./...
 
 test-e2e:
-	ENV_FILE=$(ENV_FILE) ./scripts/e2e-caddy-routing.sh
+	./scripts/e2e-caddy-routing.sh
 
 docker-build:
-	docker build -f backend/Dockerfile -t $(IMAGE) .
+	docker build -f backend/Dockerfile -t $(IMAGE) \
+		--build-arg "GATEWAY_BUILD_VERSION=$$(git describe --tags --always --dirty 2>/dev/null || printf devel)" \
+		--build-arg "GATEWAY_BUILD_COMMIT=$$(git rev-parse --verify HEAD 2>/dev/null || printf unknown)" .
 
 docker-build-companions:
 	docker build -f deploy/vm/Dockerfile.socket-proxy -t $(SOCKET_PROXY_IMAGE) .

@@ -14,14 +14,16 @@ import (
 )
 
 type fileFormat struct {
-	Version         int                 `json:"version,omitempty"`
-	Revision        uint64              `json:"revision,omitempty"`
-	AppliedRevision uint64              `json:"appliedRevision,omitempty"`
-	Applied         *ResourceSet        `json:"applied,omitempty"`
-	Listeners       []model.Listener    `json:"listeners,omitempty"`
-	BackendPools    []model.BackendPool `json:"backendPools,omitempty"`
-	RoutingRules    []model.RoutingRule `json:"routingRules,omitempty"`
-	Routes          []model.RouteConfig `json:"routes,omitempty"`
+	Version          int                 `json:"version,omitempty"`
+	Revision         uint64              `json:"revision,omitempty"`
+	AppliedRevision  uint64              `json:"appliedRevision,omitempty"`
+	Applied          *ResourceSet        `json:"applied,omitempty"`
+	PreviousRevision uint64              `json:"previousRevision,omitempty"`
+	Previous         *ResourceSet        `json:"previous,omitempty"`
+	Listeners        []model.Listener    `json:"listeners,omitempty"`
+	BackendPools     []model.BackendPool `json:"backendPools,omitempty"`
+	RoutingRules     []model.RoutingRule `json:"routingRules,omitempty"`
+	Routes           []model.RouteConfig `json:"routes,omitempty"`
 }
 
 type Store struct {
@@ -30,6 +32,7 @@ type Store struct {
 	staged       bool
 	revision     uint64
 	applied      Snapshot
+	previous     *Snapshot
 	listeners    []model.Listener
 	backendPools []model.BackendPool
 	routingRules []model.RoutingRule
@@ -65,6 +68,18 @@ func (s *Store) AppliedSnapshot() Snapshot {
 	return cloneSnapshot(s.applied)
 }
 
+// Versions returns one consistent view; callers may render or compare it after
+// releasing the store lock without observing half of a commit.
+func (s *Store) Versions() (desired, applied Snapshot, previous *Snapshot) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.previous != nil {
+		copy := cloneSnapshot(*s.previous)
+		previous = &copy
+	}
+	return s.desiredSnapshotLocked(), cloneSnapshot(s.applied), previous
+}
+
 func (s *Store) Pending() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -84,12 +99,61 @@ func (s *Store) MarkApplied(snapshot Snapshot) error {
 		return fmt.Errorf("applied routing revision is stale or invalid")
 	}
 	previous := s.applied
+	history := s.previous
+	if snapshot.Revision != previous.Revision && len(Changes(previous.Resources, snapshot.Resources)) != 0 {
+		s.previous = &previous
+	}
 	s.applied = cloneSnapshot(snapshot)
 	if err := s.saveLocked(); err != nil {
 		s.applied = previous
+		s.previous = history
 		return err
 	}
 	s.staged = false
+	return nil
+}
+
+func (s *Store) setDesiredLocked(snapshot Snapshot) {
+	copy := cloneSnapshot(snapshot)
+	s.listeners, s.backendPools, s.routingRules = copy.Resources.Listeners, copy.Resources.BackendPools, copy.Resources.RoutingRules
+	s.routes, s.revision, s.staged = copy.Routes, copy.Revision, false
+}
+
+// Discard restores the pre-import desired state in memory (its disk copy was
+// never replaced), or drops an ordinary persisted draft back to applied.
+func (s *Store) Discard(revision uint64, preImport *Snapshot) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.revision != revision || s.staged != (preImport != nil) {
+		return fmt.Errorf("routing draft has changed")
+	}
+	if preImport != nil {
+		s.setDesiredLocked(*preImport)
+		return nil
+	}
+	before := s.snapshotLocked()
+	s.setDesiredLocked(s.applied)
+	if err := s.saveLocked(); err != nil {
+		s.restoreLocked(before)
+		return err
+	}
+	return nil
+}
+
+func (s *Store) CommitRollback(target Snapshot) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.staged || s.previous == nil || s.revision != s.applied.Revision || target.Revision != s.revision+1 {
+		return fmt.Errorf("rollback point changed or a routing draft exists")
+	}
+	before := s.snapshotLocked()
+	s.setDesiredLocked(target)
+	s.previous = &before.applied
+	s.applied = cloneSnapshot(target)
+	if err := s.saveLocked(); err != nil {
+		s.restoreLocked(before)
+		return err
+	}
 	return nil
 }
 
@@ -164,6 +228,7 @@ func (s *Store) Load() error {
 	}
 	s.revision = payload.Revision
 	s.staged = false
+	s.previous = nil
 	if payload.Version < 3 {
 		s.revision = 1
 		s.applied = s.desiredSnapshotLocked()
@@ -180,6 +245,20 @@ func (s *Store) Load() error {
 		}
 		s.applied = appliedStore.DesiredSnapshot()
 		s.applied.Revision = payload.AppliedRevision
+		if payload.Previous != nil {
+			old := NewStore("")
+			if payload.PreviousRevision >= payload.AppliedRevision {
+				s.restoreLocked(snapshot)
+				return fmt.Errorf("invalid previous routing revision")
+			}
+			if err := old.ReplaceResources(*payload.Previous); err != nil {
+				s.restoreLocked(snapshot)
+				return fmt.Errorf("invalid previous routing resources: %w", err)
+			}
+			history := old.DesiredSnapshot()
+			history.Revision = payload.PreviousRevision
+			s.previous = &history
+		}
 	}
 	if migrated {
 		if err := s.saveLocked(); err != nil {
@@ -246,7 +325,7 @@ func (s *Store) saveLocked() error {
 	if s.path == "" {
 		return nil
 	}
-	return persistence.WriteJSON(s.path, fileFormat{
+	payload := fileFormat{
 		Version:         3,
 		Revision:        s.revision,
 		AppliedRevision: s.applied.Revision,
@@ -254,7 +333,11 @@ func (s *Store) saveLocked() error {
 		Listeners:       s.listeners,
 		BackendPools:    s.backendPools,
 		RoutingRules:    s.routingRules,
-	}, 0o755)
+	}
+	if s.previous != nil {
+		payload.Previous, payload.PreviousRevision = &s.previous.Resources, s.previous.Revision
+	}
+	return persistence.WriteJSON(s.path, payload, 0o755)
 }
 
 func (s *Store) PersistStaged() error {

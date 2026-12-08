@@ -9,9 +9,11 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
     go test ./... && go build -o /out/security-evidence ./cmd/security-evidence
 ARG TARGETOS
 ARG TARGETARCH
+ARG GATEWAY_BUILD_VERSION=devel
+ARG GATEWAY_BUILD_COMMIT
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     export CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH; \
-    go build -o /out/platform ./cmd/server \
+    go build -ldflags "-X github.com/aidockerfarm/gateway/internal/api.buildVersion=${GATEWAY_BUILD_VERSION} -X github.com/aidockerfarm/gateway/internal/api.buildCommit=${GATEWAY_BUILD_COMMIT}" -o /out/platform ./cmd/server \
     && go list -deps -json ./cmd/server > /out/platform-packages.json
 
 FROM go-base AS caddy-deps

@@ -36,6 +36,14 @@ This document tracks what is currently implemented and what still needs to be co
 
 ## Further Hardening
 
+### Reviewed Routing Changes And Gateway Status (2026-12-08)
+
+- Added two capabilities for the single-admin gateway: review and confirm a draft, discard it, or roll back one successful routing version; and see build identity, confirmed routing revision, upstream faults and sampled certificate alerts on the dashboard. No new service or front-end build is needed.
+- Retry uses applied routes only. A failed publish restores the actual pre-change Caddy configuration or reports that the runtime is unconfirmed; a later cloud error does not undo a local commit. Configuration transfers retain target authentication and reject arbitrary upstream header values. See [routing and recovery semantics](operations.md#routing-ui-semantics).
+- Local AMD64 verification: Go vet and the full race suite passed with the matching Caddy 2.11.9, including all five real-runtime tests. In a separate loopback test, Chromium confirmed a draft against the real control plane and Caddy: the backend marker was absent before Apply, retry kept the next draft offline, and a reviewed rollback after restart restored the first route under a new revision. The Console and simulated publisher passed 33 and 22 Node tests respectively.
+- Chromium layout checks passed for English/Chinese, 12/50 long-host rules and widths 360/390/768/1024/1440. Neither the page nor the main region overflowed. At 390×844 in Chinese the first summary ended at y=623 and the add action stayed at y=364 for both list sizes. Tested touch targets were at least 44×44 px; keyboard focus returned to the opener and both measured outlines exceeded 6:1 contrast.
+- Release gate: the disposable Compose file was validated, not started. Next run its routing E2E on an approved isolated runner, then validate and scan both immutable image candidates. No images were published, no production state was touched, and real Azure/public ACME were not exercised.
+
 ### Security Hardening And Dependency Refresh (2026-12-03)
 
 - Security fixes, in priority order: strict admin-token policy (32–512 characters from `A-Za-z0-9._~-`) for environment, settings, rotation and imports; fail-closed exposure modes in the store, API, routing rules, Docker labels and renderer; Caddy access logs delete gateway token headers; the management host takes precedence over user routes; a default `0600` Unix-socket Caddy Admin API with autosave disabled; an isolated socket-proxy network and distinct Compose project names, so a sample `down --volumes` cannot reach production resources.
@@ -100,9 +108,9 @@ This records the earlier same-day baseline; the JOSE remediation above supersede
 - Optional/environment gates not run: real Azure integration, public ACME issuance, full Docker-stack E2E, crash injection during multi-file import, and production load tests. The existing E2E script tears down its sample stack and volumes, so it was not run against current workloads. Multi-file import remains non-atomic across process crashes.
 - Next smallest step: back up state and rehearse the v3/ownership migration in an explicitly authorized test environment before production rollout; see the operations guide. No deployment or cloud resources were changed in this remediation.
 
-- Entra ID/OIDC should replace token-based management auth for production multi-user governance.
+- Multi-user governance and OIDC are outside this single-admin SSH gateway's scope.
 - Health checks currently use simple HTTP status probes; future work can add per-route intervals, thresholds, and active/passive policy controls.
-- The E2E test is a local Docker script and should be promoted into CI once the target runner can expose ports 80 and 8080.
+- A disposable routing E2E can run on a dedicated Docker runner; it no longer requires fixed host ports or the example stack.
 - Active-active instances require an external route store with concurrency control; multiple writers cannot share `routes.json` safely.
 
 ## Routing Resource Model
@@ -126,4 +134,4 @@ Certificate policy is still managed globally by subject rather than as a separat
 
 ## Recommended Next Milestone
 
-Close the dependency security release gates above before production rollout. Then promote Entra ID/OIDC management auth and CI-backed E2E coverage. The gateway now has the operational loop in place: deploy a container, bind a route, reconcile network state, obtain HTTPS, audit the change, and show health/error state in the UI.
+Rehearse the reviewed-change workflow on a disposable deployment, then validate and scan both immutable image candidates before promoting any tag. Keep the gateway single-instance and lightweight; no identity service or monitoring stack is required for these workflows.

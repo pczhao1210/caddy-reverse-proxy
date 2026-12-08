@@ -4,10 +4,12 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/aidockerfarm/gateway/internal/model"
@@ -48,7 +50,28 @@ type ConfigurationBundle struct {
 	CertificatePolicy model.CertificateConfig
 }
 
+var ErrBundleHeaders = errors.New("configuration archive cannot carry arbitrary upstream header values")
+
+func validateBundleHeaders(resources routes.ResourceSet) error {
+	var blocked []string
+	for _, rule := range resources.RoutingRules {
+		for name, value := range rule.Headers {
+			if !routes.PortableHeader(name, value) {
+				blocked = append(blocked, name)
+			}
+		}
+	}
+	if len(blocked) != 0 {
+		slices.Sort(blocked)
+		return fmt.Errorf("%w: %s", ErrBundleHeaders, strings.Join(slices.Compact(blocked), ", "))
+	}
+	return nil
+}
+
 func ExportConfigurationBundle(routeResources routes.ResourceSet, settings Settings, certificatePolicy model.CertificateConfig, exportedAt time.Time) ([]byte, error) {
+	if err := validateBundleHeaders(routeResources); err != nil {
+		return nil, err
+	}
 	settings.Auth.AdminToken = ""
 	settings.Auth.AdminTokens = nil
 	settings.Auth.AdditionalHeaderName = ""
@@ -139,6 +162,9 @@ func ParseConfigurationBundle(data []byte) (ConfigurationBundle, error) {
 	}
 	if err := decodeConfigurationBundleJSON(entries[bundleRoutesName], &bundle.Routes); err != nil {
 		return ConfigurationBundle{}, fmt.Errorf("parse %s: %w", bundleRoutesName, err)
+	}
+	if err := validateBundleHeaders(bundle.Routes); err != nil {
+		return ConfigurationBundle{}, err
 	}
 	if err := decodeConfigurationBundleJSON(entries[bundleSettingsName], &bundle.Settings); err != nil {
 		return ConfigurationBundle{}, fmt.Errorf("parse %s: %w", bundleSettingsName, err)

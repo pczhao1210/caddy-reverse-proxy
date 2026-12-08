@@ -15,6 +15,7 @@ const (
 )
 
 type AppConfig struct {
+	ImageDigest              string            `json:"-"`
 	Profile                  DeploymentProfile `json:"profile"`
 	DeploymentMode           DeploymentMode    `json:"deploymentMode"`
 	Control                  ControlConfig     `json:"control"`
@@ -287,19 +288,28 @@ type ContainerPort struct {
 }
 
 type ReconcileResult struct {
-	StartedAt        time.Time           `json:"startedAt"`
-	FinishedAt       time.Time           `json:"finishedAt"`
-	Duration         time.Duration       `json:"duration"`
-	Profile          string              `json:"profile"`
-	ExplicitRoutes   int                 `json:"explicitRoutes"`
-	DiscoveredRoutes int                 `json:"discoveredRoutes"`
-	AppliedRoutes    int                 `json:"appliedRoutes"`
-	HealthChecks     int                 `json:"healthChecks"`
-	UnhealthyRoutes  int                 `json:"unhealthyRoutes"`
-	CaddyLoaded      bool                `json:"caddyLoaded"`
-	RouteHealth      []RouteHealthStatus `json:"routeHealth,omitempty"`
-	Azure            AzureResult         `json:"azure"`
-	Error            string              `json:"error,omitempty"`
+	StartedAt          time.Time           `json:"startedAt"`
+	FinishedAt         time.Time           `json:"finishedAt"`
+	Duration           time.Duration       `json:"duration"`
+	Profile            string              `json:"profile"`
+	ExplicitRoutes     int                 `json:"explicitRoutes"`
+	DiscoveredRoutes   int                 `json:"discoveredRoutes"`
+	AppliedRoutes      int                 `json:"appliedRoutes"`
+	HealthChecks       int                 `json:"healthChecks"`
+	UnhealthyRoutes    int                 `json:"unhealthyRoutes"`
+	CaddyLoaded        bool                `json:"caddyLoaded"`
+	Committed          bool                `json:"committed"`
+	RuntimeUnconfirmed bool                `json:"runtimeUnconfirmed,omitempty"`
+	RouteHealth        []RouteHealthStatus `json:"routeHealth,omitempty"`
+	Azure              AzureResult         `json:"azure"`
+	Error              string              `json:"error,omitempty"`
+}
+
+type RuntimeConfirmation struct {
+	ConfirmedRevision *uint64             `json:"confirmedRevision,omitempty"`
+	ConfirmedAt       *time.Time          `json:"confirmedAt,omitempty"`
+	Unconfirmed       bool                `json:"unconfirmed"`
+	RouteHealth       []RouteHealthStatus `json:"routeHealth"`
 }
 
 type RouteHealthStatus struct {

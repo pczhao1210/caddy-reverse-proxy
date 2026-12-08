@@ -47,6 +47,8 @@ The platform stores versioned routing resources, audit data, the Console certifi
 
 The v3 routing envelope atomically stores desired/applied snapshots and revisions; the public resource/ZIP format remains v2. Old v1/v2 files become an applied baseline on migration. Pending ordinary edits survive restart without activation. ZIP imports are staged in memory, then persisted per file after Caddy accepts the candidate; returned failures trigger compensation, but cross-file crash atomicity is not guaranteed.
 
+The envelope also retains one previous successful routing snapshot. Preview binds the exact explicit snapshot and import identity under the same mutation lock used for confirmation. A rollback uses the ordinary load/commit path, not a file swap; applied-only retries never publish desired state. The dashboard reads confirmation and inventory samples rather than initiating discovery, issuance or cloud queries.
+
 Empty and `/` path prefixes share one canonical empty root. Equivalent root rules on the same listener are rejected, including in legacy files; ambiguous files remain untouched for operator correction.
 
 Azure ownership is a stable local `azure-instance-id`, excluded from configuration archives. DNS writes/deletes validate that owner and use ETags; NSG names are instance-scoped. Legacy or foreign resources are not automatically adopted. HTTP and HTTPS endpoints render as separate Caddy servers. The internal management proxy preserves API credentials to loopback while business protected proxies strip them; management static assets are public and API authentication is mandatory when a management hostname is configured.

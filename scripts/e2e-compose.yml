@@ -1,0 +1,29 @@
+services:
+  platform:
+    build:
+      context: ..
+      dockerfile: backend/Dockerfile
+    environment:
+      GATEWAY_ADMIN_TOKEN: ${GATEWAY_ADMIN_TOKEN:?missing disposable test token}
+      GATEWAY_AUTH_REQUIRED: "true"
+      GATEWAY_DOCKER_ENABLED: "false"
+      GATEWAY_AZURE_ENABLED: "false"
+    ports:
+      - "127.0.0.1::80"
+      - "127.0.0.1::8080"
+    tmpfs:
+      - /data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "2", "-O", "/dev/null", "http://127.0.0.1:8080/readyz"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  httpbin:
+    build:
+      context: ..
+      dockerfile: deploy/vm/Dockerfile.httpbin
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "2", "-O", "/dev/null", "http://127.0.0.1:8080/status/200"]
+      interval: 2s
+      timeout: 3s
+      retries: 30

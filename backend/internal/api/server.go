@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,14 +29,10 @@ type Discoverer interface {
 }
 
 type Reconciler interface {
-	Sync(context.Context) model.ReconcileResult
+	SyncSnapshot(context.Context, *model.AppConfig, routes.Snapshot, func(routes.Snapshot) error) model.ReconcileResult
 	SyncWithoutPendingRoutingChanges(context.Context) model.ReconcileResult
 	SyncConfigWithCommit(context.Context, model.AppConfig, func() error) model.ReconcileResult
 	Last() model.ReconcileResult
-}
-
-type transactionalReconciler interface {
-	SyncWithCommit(context.Context, *model.AppConfig, func(routes.Snapshot) error) model.ReconcileResult
 }
 
 type routingChangeController interface {
@@ -92,6 +89,11 @@ type Options struct {
 type Server struct {
 	mu                     sync.RWMutex
 	mutationMu             sync.Mutex
+	reviewInstance         string
+	reviewGeneration       uint64
+	certSample             certificateSample
+	certSampleEpoch        uint64
+	build                  buildIdentity
 	configurationMu        sync.Mutex
 	cfg                    model.AppConfig
 	configurationDraft     *configurationImportDraft
@@ -134,7 +136,7 @@ type bindContainerRequest struct {
 }
 
 func NewServer(options Options) *Server {
-	return &Server{cfg: options.Config, store: options.Store, discoverer: options.Discoverer, reconciler: options.Reconciler, runtime: options.Runtime, auditLog: options.AuditLog, certificateStore: options.CertificateStore, certificateInspector: options.CertificateInspector, settingsStore: options.SettingsStore, azurePermissionChecker: options.AzurePermissionChecker, runtimeLogs: options.RuntimeLogs, logger: options.Logger}
+	return &Server{cfg: options.Config, reviewInstance: rand.Text(), build: currentBuild(), store: options.Store, discoverer: options.Discoverer, reconciler: options.Reconciler, runtime: options.Runtime, auditLog: options.AuditLog, certificateStore: options.CertificateStore, certificateInspector: options.CertificateInspector, settingsStore: options.SettingsStore, azurePermissionChecker: options.AzurePermissionChecker, runtimeLogs: options.RuntimeLogs, logger: options.Logger}
 }
 
 func (s *Server) Handler() http.Handler {
@@ -156,6 +158,10 @@ func (s *Server) Handler() http.Handler {
 	apiMux.HandleFunc("/api/discovery/bind", s.handleBindContainer)
 	apiMux.HandleFunc("/api/discovery/containers", s.handleContainers)
 	apiMux.HandleFunc("/api/reconcile", s.handleReconcile)
+	apiMux.HandleFunc("/api/reconcile/retry", s.handleRetryApplied)
+	apiMux.HandleFunc("/api/changes", s.handlePreview)
+	apiMux.HandleFunc("/api/changes/apply", s.handleReviewedChange)
+	apiMux.HandleFunc("/api/changes/discard", s.handleReviewedChange)
 	apiMux.HandleFunc("/api/certificate", s.handleCertificate)
 	apiMux.HandleFunc("/api/certificate/refresh", s.handleCertificateRefresh)
 	apiMux.HandleFunc("/api/certificate/archive", s.handleCertificateArchive)
@@ -173,7 +179,7 @@ func (s *Server) Handler() http.Handler {
 		// lock, then authenticate again with the latest snapshot after acquiring it
 		// so a concurrently rotated token cannot be used for a queued mutation.
 		auth.Middleware(s.configSnapshot().Auth, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			if (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.URL.Path != "/api/changes" {
 				apiMux.ServeHTTP(w, r)
 				return
 			}
@@ -250,16 +256,23 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := s.configSnapshot()
-	certificatePolicy := s.desiredCertificatePolicy(cfg.Gateway.Certificate)
+	draft := s.configurationImportDraftSnapshot()
+	certificatePolicy := cfg.Gateway.Certificate
+	if draft != nil {
+		certificatePolicy = draft.CertificatePolicy
+	}
+	desired, applied, previous := s.store.Versions()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"profile":                    cfg.Profile,
 		"deploymentMode":             cfg.DeploymentMode,
-		"listeners":                  s.store.Listeners(),
-		"backendPools":               s.store.BackendPools(),
-		"routingRules":               s.store.RoutingRules(),
-		"routes":                     s.store.List(),
-		"routingChangesPending":      s.routingChangesPending(),
-		"configurationImportPending": s.configurationImportPending(),
+		"listeners":                  desired.Resources.Listeners,
+		"backendPools":               desired.Resources.BackendPools,
+		"routingRules":               desired.Resources.RoutingRules,
+		"routes":                     desired.Routes,
+		"routing":                    routingStatus(desired, applied, previous, draft),
+		"runtime":                    s.runtimeOverview(),
+		"routingChangesPending":      desired.Revision != applied.Revision || draft != nil,
+		"configurationImportPending": draft != nil,
 		"lastReconcile":              s.reconciler.Last(),
 		"azure":                      azure.StatusForConfig(cfg),
 		"docker":                     s.dockerStatus(),
@@ -276,7 +289,7 @@ func (s *Server) handleRoutes(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"routes": s.store.List()})
 	case http.MethodPost:
 		var route model.RouteConfig
-		if !decodeJSONBody(w, r, &route) {
+		if !decodeJSONBody(w, r, &route) || s.rejectManagementPort(w, route.ListenerPort) {
 			return
 		}
 		created, err := s.store.Add(route)
@@ -301,7 +314,7 @@ func (s *Server) handleRouteByID(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPut:
 		var route model.RouteConfig
-		if !decodeJSONBody(w, r, &route) {
+		if !decodeJSONBody(w, r, &route) || s.rejectManagementPort(w, route.ListenerPort) {
 			return
 		}
 		route.ID = id
@@ -696,31 +709,11 @@ func (s *Server) handleReconcile(w http.ResponseWriter, r *http.Request) {
 		methodNotAllowed(w)
 		return
 	}
-	if reconciler, ok := s.reconciler.(transactionalReconciler); ok {
-		var candidate *model.AppConfig
-		if draft := s.configurationImportDraftSnapshot(); draft != nil {
-			candidate = &draft.LiveConfig
-		}
-		result := reconciler.SyncWithCommit(r.Context(), candidate, s.persistConfigurationImport)
-		writeJSON(w, http.StatusOK, result)
-		return
-	}
-	snapshot := s.store.DesiredSnapshot()
-	result := s.reconciler.Sync(r.Context())
-	if result.CaddyLoaded {
-		if err := s.persistConfigurationImport(snapshot); err != nil {
-			if result.Error != "" {
-				result.Error += "; "
-			}
-			result.Error += "persist imported configuration: " + err.Error()
-		} else {
-			s.clearRoutingChangesPending()
-		}
-	}
-	writeJSON(w, http.StatusOK, result)
+	writeJSON(w, http.StatusOK, s.publishSnapshot(r.Context(), "apply", s.store.DesiredSnapshot(), s.configurationImportDraftSnapshot()))
 }
 
 func (s *Server) markRoutingChangesPending() {
+	s.reviewGeneration++
 	if controller, ok := s.reconciler.(routingChangeController); ok {
 		controller.MarkRoutingChangesPending()
 	}
@@ -908,7 +901,11 @@ func (s *Server) certificateResponse(ctx context.Context, cert model.Certificate
 		"certificates": []certificate.Status{},
 	}
 	if s.certificateInspector != nil {
-		snapshot, err := s.certificateInspector.Inspect(cert.RenewalWindowRatio)
+		var managed []string
+		s.mu.RLock()
+		epoch, liveRatio := s.certSampleEpoch, s.cfg.Gateway.Certificate.RenewalWindowRatio
+		s.mu.RUnlock()
+		snapshot, err := s.certificateInspector.Inspect(liveRatio)
 		if err != nil {
 			runtime["available"] = false
 			runtime["error"] = err.Error()
@@ -919,6 +916,7 @@ func (s *Server) certificateResponse(ctx context.Context, cert model.Certificate
 					return err
 				}
 				certificate.Classify(&snapshot, policy)
+				managed = policy.ManagedSubjects
 				runtime["managedSubjects"] = policy.ManagedSubjects
 				return nil
 			})
@@ -931,6 +929,7 @@ func (s *Server) certificateResponse(ctx context.Context, cert model.Certificate
 			runtime["certificates"] = snapshot.Certificates
 			runtime["warnings"] = snapshot.Warnings
 		}
+		s.cacheCertificateSample(snapshot, err, managed, epoch)
 	}
 	runtime["events"] = []certificate.Event{}
 	if s.runtimeLogs != nil {

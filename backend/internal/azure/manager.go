@@ -97,7 +97,7 @@ func (m *Manager) Reconcile(ctx context.Context, routes []model.RouteConfig) mod
 		}
 	}
 	if m.cfg.Azure.ManageNSG {
-		rules, deleted, err := m.reconcileNSG(ctx, publicNSGPorts(publicRoutes))
+		rules, deleted, err := m.reconcileNSG(ctx, publicNSGPorts(m.cfg, publicRoutes))
 		result.NSGRules = rules
 		result.NSGDeleted = deleted
 		if err != nil {
@@ -458,7 +458,29 @@ func nsgRuleProperties(cfg model.AzureConfig, destinationPorts []int) *armnetwor
 	return properties
 }
 
-func publicNSGPorts(routes []model.RouteConfig) []int {
+// NetworkIntent describes the locally requested records and ports; it never
+// contacts Azure or assumes that a remote resource is owned by this gateway.
+func NetworkIntent(cfg model.AppConfig, business []model.RouteConfig) (hosts []string, ports []int) {
+	public := publicAzureRoutes(cfg.Control.CloudRoutes(business))
+	if cfg.Azure.Enabled && cfg.Azure.ManageDNS {
+		zones := configuredDNSZones(cfg.Azure)
+		set := make(map[string]bool)
+		for _, route := range public {
+			host := strings.TrimSuffix(strings.ToLower(route.Host), ".")
+			if _, ok := selectDNSZone(host, zones); ok && !set[host] {
+				set[host] = true
+				hosts = append(hosts, host)
+			}
+		}
+		sort.Strings(hosts)
+	}
+	if cfg.Azure.Enabled && cfg.Azure.ManageNSG {
+		ports = publicNSGPorts(cfg, public)
+	}
+	return hosts, ports
+}
+
+func publicNSGPorts(cfg model.AppConfig, routes []model.RouteConfig) []int {
 	if len(routes) == 0 {
 		return nil
 	}
@@ -470,7 +492,9 @@ func publicNSGPorts(routes []model.RouteConfig) []int {
 	}
 	ports := make([]int, 0, len(unique))
 	for port := range unique {
-		ports = append(ports, port)
+		if !cfg.ManagementPort(port) {
+			ports = append(ports, port)
+		}
 	}
 	sort.Ints(ports)
 	return ports

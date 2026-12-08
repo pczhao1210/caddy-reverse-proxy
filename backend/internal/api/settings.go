@@ -142,6 +142,8 @@ func (s *Server) handleSystemSettings(w http.ResponseWriter, r *http.Request) {
 	} else if err := s.settingsStore.Save(desired); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	} else {
+		s.reviewGeneration++
 	}
 	s.audit("settings.system.update", map[string]any{"deploymentMode": desired.DeploymentMode, "azureEnabled": desired.Azure.Enabled, "tokenRotated": newToken != ""})
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -198,8 +200,10 @@ func (s *Server) persistedSettings() (appconfig.Settings, error) {
 }
 
 func (s *Server) applyLiveConfig(cfg model.AppConfig) {
+	s.reviewGeneration++
 	s.mu.Lock()
 	s.cfg = cfg
+	s.invalidateCertificateSampleLocked()
 	s.mu.Unlock()
 	if updater, ok := s.reconciler.(runtimeConfigUpdater); ok {
 		updater.UpdateConfig(cfg)

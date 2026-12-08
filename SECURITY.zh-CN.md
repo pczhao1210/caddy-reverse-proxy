@@ -8,7 +8,7 @@
 
 ## 管理 API
 
-当前实现使用管理员令牌或逗号分隔的令牌 allowlist 保护管理 API 调用。生产部署应迁移到 Entra ID/OIDC。在此之前，应将 `GATEWAY_ADMIN_TOKEN` 或 `GATEWAY_ADMIN_TOKENS` 设置为高强度随机值，并避免公开暴露 8080 端口。每个令牌必须为 32–512 个 `A-Z a-z 0-9 . _ ~ -` 字符；配置了其他令牌时网关拒绝启动，令牌比较为常量时间。Caddy 访问日志会删除网关令牌 Header。
+轻量管理 API 使用管理员令牌或令牌 allowlist。SSH 隧道保护传输，但不能替代 API 认证。隧道两端均绑定回环地址，限制 SSH 来源，保留 Caddy Admin Unix socket，并隔离不受信任的 Docker 网络对端。不要给业务用户发放管理员令牌。`GATEWAY_ADMIN_TOKEN` 或 `GATEWAY_ADMIN_TOKENS` 应使用高强度随机值（32–512 个 `A-Z a-z 0-9 . _ ~ -` 字符）。系统拒绝不合规令牌，令牌比较为常量时间，Caddy 访问日志删除网关令牌 Header。
 
 Console 的**设置**页面可以轮换管理员令牌；只有 Caddy 接受配置且设置落盘后，新令牌才立即生效并使旧令牌失效。未提交的更新返回 HTTP 503 并保留旧管理凭据；运行配置恢复失败会明确报错，需要运维介入。Console 管理的设置保存在 `/data/platform/settings.json`，权限为 `0600`；该文件以认证所需形式包含令牌。持久化磁盘、备份和整个 `/data` 都必须作为含敏感信息的状态保护。
 

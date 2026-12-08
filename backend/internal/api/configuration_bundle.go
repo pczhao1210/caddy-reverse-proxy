@@ -1,6 +1,7 @@
 package api
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +17,8 @@ import (
 const maxConfigurationBundleUploadBytes = 8 << 20
 
 type configurationImportDraft struct {
+	ID                        string
+	PreviousDesired           routes.Snapshot
 	Settings                  appconfig.Settings
 	CertificatePolicy         model.CertificateConfig
 	LiveConfig                model.AppConfig
@@ -49,7 +52,11 @@ func (s *Server) exportConfigurationBundle(w http.ResponseWriter, r *http.Reques
 	exportedAt := time.Now().UTC()
 	data, err := appconfig.ExportConfigurationBundle(s.store.Resources(), settings, certificatePolicy, exportedAt)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		status := http.StatusInternalServerError
+		if errors.Is(err, appconfig.ErrBundleHeaders) {
+			status = http.StatusConflict
+		}
+		writeError(w, status, err.Error())
 		return
 	}
 	filename := "caddyproxy_config_" + exportedAt.Format("20060102") + ".zip"
@@ -93,12 +100,19 @@ func (s *Server) importConfigurationBundle(w http.ResponseWriter, r *http.Reques
 	}
 	secretSettings := persistedSettings
 	previousCertificatePolicy := active.Gateway.Certificate
+	previousDesired := s.store.DesiredSnapshot()
 	if existing := s.configurationImportDraftSnapshot(); existing != nil {
 		secretSettings = existing.Settings
 		persistedSettings = existing.PreviousSettings
 		previousCertificatePolicy = existing.PreviousCertificatePolicy
+		previousDesired = existing.PreviousDesired
 	}
 	settings := preserveConfigurationSecrets(bundle.Settings, secretSettings)
+	settings.Auth.Required = settings.Auth.Required || active.Auth.Required
+	if !settings.Auth.AllowBearerToken && !settings.Auth.AllowAdminTokenHeader && settings.Auth.AdditionalHeaderValue == "" {
+		writeError(w, http.StatusBadRequest, "import requires a protected-route credential on the target; configure it locally before importing")
+		return
+	}
 	certificatePolicy := bundle.CertificatePolicy
 	certificatePolicy.DNSChallenge.Azure.ClientSecret = s.desiredCertificatePolicy(active.Gateway.Certificate).DNSChallenge.Azure.ClientSecret
 	certificatePolicy = certificateWithAzureDefaults(certificatePolicy, settings.Azure)
@@ -123,6 +137,11 @@ func (s *Server) importConfigurationBundle(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	liveConfig := importedLiveConfig(active, candidate)
+	for _, l := range candidateStore.Listeners() {
+		if s.rejectManagementPort(w, l.Port) {
+			return
+		}
+	}
 	if _, err := caddy.NewRenderer(liveConfig).Render(candidateStore.List()); err != nil {
 		writeError(w, http.StatusBadRequest, "render Caddy configuration: "+err.Error())
 		return
@@ -138,6 +157,8 @@ func (s *Server) importConfigurationBundle(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	s.setConfigurationImportDraft(&configurationImportDraft{
+		ID:                        rand.Text(),
+		PreviousDesired:           previousDesired,
 		Settings:                  settings,
 		CertificatePolicy:         certificatePolicy,
 		LiveConfig:                liveConfig,
@@ -161,6 +182,7 @@ func (s *Server) importConfigurationBundle(w http.ResponseWriter, r *http.Reques
 }
 
 func preserveConfigurationSecrets(imported, current appconfig.Settings) appconfig.Settings {
+	imported.Auth.Required = current.Auth.Required
 	imported.Auth.AdminToken = current.Auth.AdminToken
 	imported.Auth.AdminTokens = append([]string(nil), current.Auth.AdminTokens...)
 	imported.Auth.AdditionalHeaderName = current.Auth.AdditionalHeaderName

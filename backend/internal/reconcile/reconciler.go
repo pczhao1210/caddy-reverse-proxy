@@ -25,6 +25,7 @@ type ConfigUpdater interface {
 
 type Loader interface {
 	Load(context.Context, []byte) error
+	Config(context.Context) ([]byte, error)
 }
 
 type Discoverer interface {
@@ -72,6 +73,7 @@ type Reconciler struct {
 	generation     uint64
 	cancelChecks   context.CancelFunc
 	last           model.ReconcileResult
+	confirmation   model.RuntimeConfirmation
 }
 
 func New(options Options) *Reconciler {
@@ -111,13 +113,10 @@ func (r *Reconciler) WithRuntimeConfig(ctx context.Context, inspect func([]byte)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	reader, ok := r.loader.(interface {
-		Config(context.Context) ([]byte, error)
-	})
-	if !ok {
+	if r.loader == nil {
 		return fmt.Errorf("active Caddy configuration is unavailable")
 	}
-	data, err := reader.Config(ctx)
+	data, err := r.loader.Config(ctx)
 	if err != nil {
 		return err
 	}
@@ -125,22 +124,24 @@ func (r *Reconciler) WithRuntimeConfig(ctx context.Context, inspect func([]byte)
 }
 
 func (r *Reconciler) Sync(ctx context.Context) model.ReconcileResult {
-	return r.sync(ctx, false, nil, nil)
+	return r.sync(ctx, false, nil, nil, nil)
 }
 
 func (r *Reconciler) SyncWithoutPendingRoutingChanges(ctx context.Context) model.ReconcileResult {
-	return r.sync(ctx, true, nil, nil)
+	return r.sync(ctx, true, nil, nil, nil)
 }
 
-func (r *Reconciler) SyncWithCommit(ctx context.Context, cfg *model.AppConfig, commit func(routes.Snapshot) error) model.ReconcileResult {
-	return r.sync(ctx, false, cfg, commit)
+// SyncSnapshot loads the exact reviewed explicit resources, including a rollback
+// target that must not become desired or applied until the load succeeds.
+func (r *Reconciler) SyncSnapshot(ctx context.Context, cfg *model.AppConfig, snapshot routes.Snapshot, commit func(routes.Snapshot) error) model.ReconcileResult {
+	return r.sync(ctx, false, cfg, &snapshot, commit)
 }
 
 func (r *Reconciler) SyncConfigWithCommit(ctx context.Context, cfg model.AppConfig, commit func() error) model.ReconcileResult {
-	return r.sync(ctx, true, &cfg, func(routes.Snapshot) error { return commit() })
+	return r.sync(ctx, true, &cfg, nil, func(routes.Snapshot) error { return commit() })
 }
 
-func (r *Reconciler) sync(ctx context.Context, preservePendingRoutes bool, candidate *model.AppConfig, commit func(routes.Snapshot) error) model.ReconcileResult {
+func (r *Reconciler) sync(ctx context.Context, preservePendingRoutes bool, candidate *model.AppConfig, target *routes.Snapshot, commit func(routes.Snapshot) error) model.ReconcileResult {
 	r.syncMu.Lock()
 	locked := true
 	defer func() {
@@ -162,17 +163,17 @@ func (r *Reconciler) sync(ctx context.Context, preservePendingRoutes bool, candi
 	started := time.Now().UTC()
 	previousConfig := r.configSnapshot()
 	previous := r.store.AppliedSnapshot()
-	previousDiscovered := append([]model.RouteConfig(nil), r.lastDiscovered...)
 	var previousRuntime []byte
-	if candidate != nil {
-		if reader, ok := r.loader.(interface {
-			Config(context.Context) ([]byte, error)
-		}); ok {
-			var err error
-			previousRuntime, err = reader.Config(ctx)
-			if err != nil {
-				return r.finish(model.ReconcileResult{StartedAt: started, Profile: string(previousConfig.Profile), Error: "read previous runtime configuration: " + err.Error()}, generation)
-			}
+	transaction := candidate != nil || !preservePendingRoutes
+	if transaction {
+		var err error
+		previousRuntime, err = r.loader.Config(ctx)
+		if err == nil && len(previousRuntime) == 0 {
+			err = fmt.Errorf("empty configuration")
+		}
+		if err != nil {
+			r.markUnconfirmed()
+			return r.finish(model.ReconcileResult{StartedAt: started, Profile: string(previousConfig.Profile), RuntimeUnconfirmed: true, Error: "read previous runtime configuration: " + err.Error()}, generation)
 		}
 	}
 	if candidate != nil {
@@ -182,6 +183,8 @@ func (r *Reconciler) sync(ctx context.Context, preservePendingRoutes bool, candi
 	snapshot := r.store.DesiredSnapshot()
 	if preservePendingRoutes {
 		snapshot = previous
+	} else if target != nil {
+		snapshot = *target
 	}
 	explicitRoutes := snapshot.Routes
 	result := model.ReconcileResult{StartedAt: started, Profile: string(cfg.Profile), ExplicitRoutes: len(explicitRoutes)}
@@ -189,34 +192,28 @@ func (r *Reconciler) sync(ctx context.Context, preservePendingRoutes bool, candi
 		if candidate != nil {
 			r.UpdateConfig(previousConfig)
 		}
-		rollbackRoutes := append(previous.Routes, previousDiscovered...)
-		rollback := previousRuntime
-		var rollbackErr error
-		if len(rollback) == 0 {
-			rollback, rollbackErr = r.renderer.Render(rollbackRoutes)
-		}
-		if rollbackErr == nil {
-			rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-			rollbackErr = r.loader.Load(rollbackCtx, rollback)
-			cancel()
-		}
+		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		rollbackErr := r.loader.Load(rollbackCtx, previousRuntime)
 		if rollbackErr != nil {
 			result.Error += fmt.Sprintf("; restore previous runtime configuration: %v", rollbackErr)
+			r.markUnconfirmed()
+			result.RuntimeUnconfirmed = true
 		} else {
 			result.CaddyLoaded = false
-			result.AppliedRoutes = len(rollbackRoutes)
+			result.RuntimeUnconfirmed = r.RuntimeConfirmation().Unconfirmed
 		}
 	}
 
 	allRoutes := append([]model.RouteConfig{}, explicitRoutes...)
+	var discovered []model.RouteConfig
 	if r.discoverer != nil {
 		_, discoveredRoutes, err := r.discoverer.Discover(ctx)
 		if err != nil {
 			discoveredRoutes = append([]model.RouteConfig{}, r.lastDiscovered...)
 			r.logger.Warn("docker discovery failed; keeping last successful routes", "error", err, "routes", len(discoveredRoutes))
-		} else {
-			r.lastDiscovered = append([]model.RouteConfig{}, discoveredRoutes...)
 		}
+		discovered = discoveredRoutes
 		result.DiscoveredRoutes = len(discoveredRoutes)
 		allRoutes = append(allRoutes, discoveredRoutes...)
 	}
@@ -231,12 +228,20 @@ func (r *Reconciler) sync(ctx context.Context, preservePendingRoutes bool, candi
 	}
 	if err := r.loader.Load(ctx, rendered); err != nil {
 		result.Error = err.Error()
-		if candidate != nil {
+		if transaction {
 			restoreRuntime()
+		} else {
+			r.markUnconfirmed()
+			result.RuntimeUnconfirmed = true
 		}
 		return r.finish(result, generation)
 	}
-	result.AppliedRoutes = len(allRoutes)
+	allRoutes, _ = cfg.Control.BusinessRoutes(allRoutes)
+	for _, route := range allRoutes {
+		if route.Enabled {
+			result.AppliedRoutes++
+		}
+	}
 	result.CaddyLoaded = true
 	if commit == nil && !preservePendingRoutes {
 		commit = r.store.MarkApplied
@@ -248,6 +253,17 @@ func (r *Reconciler) sync(ctx context.Context, preservePendingRoutes bool, candi
 			return r.finish(result, generation)
 		}
 	}
+	result.Committed = true
+	r.mu.Lock()
+	r.lastDiscovered = append([]model.RouteConfig(nil), discovered...)
+	now := time.Now().UTC()
+	var lastHealth []model.RouteHealthStatus
+	if rev := r.confirmation.ConfirmedRevision; rev != nil && *rev == snapshot.Revision {
+		lastHealth = r.confirmation.RouteHealth
+	}
+	revision := snapshot.Revision
+	r.confirmation = model.RuntimeConfirmation{ConfirmedRevision: &revision, ConfirmedAt: &now, RouteHealth: lastHealth}
+	r.mu.Unlock()
 	locked = false
 	r.syncMu.Unlock()
 	if r.healthChecker != nil {
@@ -258,6 +274,12 @@ func (r *Reconciler) sync(ctx context.Context, preservePendingRoutes bool, candi
 				result.UnhealthyRoutes++
 			}
 		}
+		r.mu.Lock()
+		if r.generation == generation {
+			r.confirmation.RouteHealth = result.RouteHealth
+			r.store.SetRuntimeStatus(result.RouteHealth)
+		}
+		r.mu.Unlock()
 	}
 	if r.azureManager != nil {
 		r.azureMu.Lock()
@@ -269,25 +291,35 @@ func (r *Reconciler) sync(ctx context.Context, preservePendingRoutes bool, candi
 			result.Error = result.Azure.Error
 			return r.finish(result, generation)
 		}
+	} else if cfg.Azure.Enabled {
+		result.Azure = model.AzureResult{Enabled: true, Error: "Azure reconciliation is configured but its manager is unavailable; check startup logs"}
+		result.Error = result.Azure.Error
 	}
 	return r.finish(result, generation)
 }
 
 func (r *Reconciler) azureRoutes(ctx context.Context, cfg model.AppConfig, routes []model.RouteConfig) model.AzureResult {
-	output := append([]model.RouteConfig{}, routes...)
-	if cfg.Control.ManagementHost != "" {
-		output = append(output, model.RouteConfig{
-			ID:        "management-ui",
-			Host:      cfg.Control.ManagementHost,
-			Exposure:  "protected",
-			Enabled:   true,
-			Public:    true,
-			HTTPS:     true,
-			Protected: true,
-			Source:    "management",
-		})
-	}
-	return r.azureManager.Reconcile(ctx, output)
+	return r.azureManager.Reconcile(ctx, cfg.Control.CloudRoutes(routes))
+}
+
+func (r *Reconciler) markUnconfirmed() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.confirmation.ConfirmedRevision = nil
+	r.confirmation.Unconfirmed = true
+	r.confirmation.RouteHealth = nil
+}
+
+func (r *Reconciler) RuntimeConfirmation() model.RuntimeConfirmation {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.confirmation
+}
+
+func (r *Reconciler) DiscoveredSnapshot() []model.RouteConfig {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return append([]model.RouteConfig(nil), r.lastDiscovered...)
 }
 
 func (r *Reconciler) UpdateCertificate(cert model.CertificateConfig) {
@@ -325,9 +357,6 @@ func (r *Reconciler) finish(result model.ReconcileResult, generation uint64) mod
 	result.Duration = result.FinishedAt.Sub(result.StartedAt)
 	r.mu.Lock()
 	if r.generation == generation {
-		if result.CaddyLoaded && result.RouteHealth != nil {
-			r.store.SetRuntimeStatus(result.RouteHealth)
-		}
 		r.last = result
 	}
 	r.mu.Unlock()

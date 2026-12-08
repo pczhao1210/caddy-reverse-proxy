@@ -1,6 +1,12 @@
 const supportedLocales = ['en', 'zh-CN'];
 const defaultLocale = navigator.language && navigator.language.toLowerCase().startsWith('zh') ? 'zh-CN' : 'en';
 const configurationArchiveFiles = new Set(['manifest.json', 'routes.json', 'settings.json', 'certificate-policy.json']);
+const visibleLogFields = [
+  'status', 'duration', 'size', 'bytes_read', 'route_id', 'route_host', 'route_name', 'listener_name', 'listener_port',
+  'listener_protocol', 'backend_pool_name', 'upstream_host', 'routeId', 'routingRuleId', 'listenerId', 'backendPoolId',
+  'host', 'hostname', 'name', 'port', 'protocol', 'exposure', 'targets', 'revision', 'committed', 'import', 'enabled',
+  'listeners', 'backendPools', 'routingRules', 'routes', 'certificateSubjects', 'deploymentMode', 'azureEnabled', 'tokenRotated'
+];
 
 function validConfigurationArchive(data) {
   const bytes = new Uint8Array(data);
@@ -56,9 +62,10 @@ const messages = {
     'actions.refresh': 'Refresh data',
     'actions.refreshTitle': 'Fetch the latest state without changing the active configuration',
     'actions.signOut': 'Sign out',
-    'actions.apply': 'Reconcile configuration',
-    'actions.applyPending': 'Apply pending changes',
-    'actions.applyTitle': 'Regenerate and apply the complete Caddy configuration',
+    'actions.menu': 'Menu',
+    'actions.review': 'Review {count} changes',
+    'actions.reviewTitle': 'Preview changes without changing the running gateway',
+    'actions.saveDraft': 'Save draft',
     'actions.add': 'Add',
     'actions.addRoute': 'Add route',
     'actions.addListener': 'Add listener',
@@ -66,7 +73,7 @@ const messages = {
     'actions.edit': 'Edit',
     'actions.cancelEdit': 'Cancel edit',
     'actions.saveChanges': 'Save changes',
-    'actions.retryReconcile': 'Retry reconcile',
+    'actions.retryReconcile': 'Reconcile current configuration',
     'actions.reviewDiscovery': 'Review discovery',
     'actions.reviewPlatform': 'Review platform',
     'actions.continue': 'Continue',
@@ -79,8 +86,8 @@ const messages = {
     'actions.requestRefresh': 'Reload TLS config',
     'actions.refreshCertificateStatus': 'Refresh status',
     'actions.enableEarlyRenewal': 'Enable earlier renewal',
-    'actions.saveAndApply': 'Save and apply',
-    'actions.saveSecurity': 'Save security policy',
+    'actions.saveAndApply': 'Save and activate now',
+    'actions.saveSecurity': 'Save and activate now',
     'actions.saveSettings': 'Save settings',
     'actions.checkAzurePermissions': 'Check permissions',
     'actions.refreshLogs': 'Refresh logs',
@@ -225,6 +232,7 @@ const messages = {
     'forms.azureNsgSourcesHint': 'One CIDR per line; use * to allow all sources.',
     'auth.signIn': 'Sign in',
     'auth.adminToken': 'Admin token',
+    'auth.memoryOnly': 'Your token stays in this page’s memory. Reloading or signing out clears it.',
     'status.active': 'Active',
     'status.disabled': 'Disabled',
     'status.unavailable': 'Unavailable',
@@ -370,9 +378,9 @@ const messages = {
     'msg.backendPoolUpdated': 'Backend pool updated and applied',
     'msg.backendPoolUpdateFailed': 'Backend pool was updated, but reconcile failed: {error}',
     'msg.backendPoolDeleted': 'Backend pool deleted',
-    'msg.routingChangeSaved': 'Saved. Use Apply pending changes when the route configuration is ready.',
+    'msg.routingChangeSaved': 'Draft saved. Review the changes before publishing.',
     'msg.logsRefreshed': 'Logs refreshed',
-    'msg.confirmDeleteResource': 'Delete {type} “{name}”?',
+    'msg.confirmDeleteResource': 'Remove {type} “{name}” from the draft? Live traffic will not change until you review and apply.',
     'msg.noBackendTargets': 'Add at least one backend address',
     'msg.routeBound': 'Container route bound and applied',
     'msg.routeBindFailed': 'Container route was saved, but reconcile failed: {error}',
@@ -425,7 +433,7 @@ const messages = {
     'msg.settingsUnavailable': 'Settings persistence is unavailable in this runtime.',
     'msg.configurationExported': 'Configuration archive downloaded',
     'msg.configurationExportInvalid': 'The server returned an invalid configuration archive. Refresh the page and try again.',
-    'msg.configurationImported': 'Validated {listeners} listeners, {pools} backend pools, {rules} routing rules, and {subjects} certificate subjects. Nothing has been persisted yet; click Apply pending changes.',
+    'msg.configurationImported': 'Validated {listeners} listeners, {pools} backend pools, {rules} routing rules, and {subjects} certificate subjects. The import is staged in memory. Review it before publishing.',
     'msg.selectConfigurationArchive': 'Select a configuration ZIP archive first.',
     'msg.applyImportedFirst': 'Apply the imported configuration before changing settings or certificate policy.',
     'settings.deploymentNote': 'Deployment changes affect Docker discovery and Azure clients. They are persisted for the next process start; network mode, socket mounts, and published ports must also match the selected deployment.',
@@ -445,13 +453,87 @@ const messages = {
     'settings.configurationImportTitle': 'Import',
     'settings.configurationImportNote': 'The ZIP is fully parsed, normalized, and rendered before it becomes an in-memory draft. Apply writes it locally and activates routes and certificate policy; deployment and Azure startup settings require a restart.',
     'settings.configurationValidatedTitle': 'Validated import',
-    'settings.configurationPending': 'An imported configuration is validated and waiting for Apply. Settings and certificate policy changes cannot be saved until then.',
+    'settings.configurationPending': 'Review and apply or discard the staged import before saving settings or certificate policy.',
     'msg.protectedPolicyRequired': 'Keep at least one protected-route token header enabled.',
     'dashboard.reconcileIssue': 'The last reconcile did not fully apply the generated configuration.',
     'dashboard.noRoutes': 'No saved routes are configured. Add a route to publish a service.',
     'dashboard.dockerIssue': 'Docker discovery needs attention: {details}',
     'dashboard.azureIssue': 'Azure integration is enabled but incomplete: {details}',
-    'routes.pendingApply': 'Route changes are saved but not active. Finish editing, then use Apply pending changes in the top-right corner.',
+    'routes.pendingApply': 'Saved edits are drafts. Live health below describes the applied routes.',
+    'routes.live': 'Live health',
+    'routes.draft': 'Draft difference',
+    'routes.unchanged': 'No draft difference',
+    'routes.notServing': 'Not serving',
+    'routes.details': 'Rule details',
+    'routes.sampled': 'Probed {time}',
+    'runtime.version': 'Gateway build',
+    'runtime.commit': 'Commit',
+    'runtime.digest': 'Image digest',
+    'runtime.revisions': 'Route revisions',
+    'runtime.revisionPair': 'Desired {desired} · Applied {applied}',
+    'runtime.ready': 'Ready',
+    'runtime.notReady': 'Not ready',
+    'runtime.unconfirmed': 'Runtime unconfirmed',
+    'runtime.confirmed': 'Last confirmed: revision {revision} · {time}',
+    'runtime.sampled': 'Sampled {time}',
+    'runtime.healthSample': 'Upstream health sample',
+    'runtime.certSample': 'Active certificate inventory sample',
+    'runtime.certAlerts': 'Active certificate alerts',
+    'dashboard.unconfirmed': 'Caddy’s running revision could not be confirmed. Reconcile the applied configuration to recover.',
+    'dashboard.cloudIssue': 'The route configuration is committed, but cloud synchronization is incomplete. Retrying does not publish drafts.',
+    'dashboard.draft': 'A draft is waiting. Review it before changing live traffic.',
+    'dashboard.upstreamIssue': 'Unhealthy live upstreams ({count}): {hosts}',
+    'dashboard.certIssue': '{subjects}: {state} · expires {time}',
+    'dashboard.certUnknown': 'Active certificate alerts are unknown. Inspect the inventory to check coverage and expiry.',
+    'dashboard.diagnostics': 'Diagnostics and recovery',
+    'changes.apply': 'Review draft changes',
+    'changes.rollback': 'Review route rollback',
+    'changes.loading': 'Loading preview…',
+    'changes.invalid': 'Preview unavailable. Refresh the status and review again.',
+    'changes.noDraft': 'There is no draft to apply. Close the preview and refresh the status.',
+    'changes.stale': 'The configuration changed. Read a fresh preview before confirming.',
+    'changes.reload': 'Get fresh preview',
+    'changes.readOnly': 'This preview makes no changes. Network impacts are local estimates; actual cloud changes are checked during reconciliation.',
+    'changes.rollbackScope': 'Only listeners, backend pools and rules return to the previous successful route version. This does not roll back settings, tokens, certificates, keys, instance identity or cloud resources.',
+    'changes.rollbackTarget': 'Restore route revision {revision}',
+    'changes.importScope': 'ZIP import: changed settings and certificate policy listed below are also applied. Route rollback cannot undo them. Imported deployment or Azure startup settings require a restart.',
+    'changes.listener': 'Listener',
+    'changes.pool': 'Backend pool',
+    'changes.rule': 'Routing rule',
+    'changes.settings': 'Console settings',
+    'changes.certificate': 'Certificate policy',
+    'changes.protectedRoutes': 'Protected-route access',
+    'changes.added': 'Added',
+    'changes.changed': 'Changed',
+    'changes.removed': 'Removed',
+    'changes.resources': 'Reviewed changes',
+    'changes.before': 'Before',
+    'changes.after': 'After',
+    'changes.ignored': 'Ignored rules',
+    'changes.network': 'Expected network and TLS changes',
+    'changes.dnsAdded': 'DNS names added',
+    'changes.dnsRemoved': 'DNS names removed',
+    'changes.portsAdded': 'NSG ports added',
+    'changes.portsRemoved': 'NSG ports removed',
+    'changes.subjectsAdded': 'Certificate subjects added',
+    'changes.subjectsRemoved': 'Certificate subjects removed',
+    'changes.confirmApply': 'Confirm apply',
+    'changes.confirmRollback': 'Confirm route rollback',
+    'changes.discard': 'Discard draft…',
+    'changes.confirmDiscard': 'Confirm discard',
+    'changes.discardDraft': 'Discard the reviewed draft? Live traffic will not change.',
+    'changes.discardImport': 'Cancel this imported configuration and restore the local draft from before the import? Live traffic will not change.',
+    'changes.discarded': 'Draft discarded. Live traffic was not changed.',
+    'changes.importDiscarded': 'Import cancelled. The previous local draft was restored; live traffic was not changed.',
+    'changes.result': 'Caddy: {caddy}. Local route revision: {local}. Cloud: {cloud}.',
+    'changes.committed': 'committed',
+    'changes.notCommitted': 'not committed',
+    'changes.notRun': 'not run',
+    'changes.cloudFailed': 'synchronization incomplete',
+    'changes.cloudDone': 'synchronized',
+    'changes.retryDone': 'Reconciled the applied configuration only. No draft was published.',
+    'changes.immediatePartial': 'Saved and active locally. Cloud synchronization is incomplete: {error}',
+    'settings.activation': 'Token rotation takes effect now. Deployment and Azure client changes take effect after restart.',
     'logs.allLevels': 'All levels',
     'logs.allSources': 'All sources',
     'logs.routingActivity': 'Routing activity',
@@ -521,9 +603,10 @@ const messages = {
     'actions.refresh': '刷新数据',
     'actions.refreshTitle': '只获取最新状态，不修改当前生效配置',
     'actions.signOut': '退出登录',
-    'actions.apply': '协调并应用配置',
-    'actions.applyPending': '应用待处理更改',
-    'actions.applyTitle': '重新生成并应用完整的 Caddy 配置',
+    'actions.menu': '菜单',
+    'actions.review': '查看 {count} 项变更',
+    'actions.reviewTitle': '预览变更，不影响正在运行的网关',
+    'actions.saveDraft': '保存草稿',
     'actions.add': '添加',
     'actions.addRoute': '添加路由',
     'actions.addListener': '添加监听器',
@@ -531,7 +614,7 @@ const messages = {
     'actions.edit': '编辑',
     'actions.cancelEdit': '取消编辑',
     'actions.saveChanges': '保存修改',
-    'actions.retryReconcile': '重试协调',
+    'actions.retryReconcile': '重新协调当前配置',
     'actions.reviewDiscovery': '查看发现',
     'actions.reviewPlatform': '查看平台',
     'actions.continue': '继续',
@@ -544,8 +627,8 @@ const messages = {
     'actions.requestRefresh': '重新加载 TLS 配置',
     'actions.refreshCertificateStatus': '刷新状态',
     'actions.enableEarlyRenewal': '启用提前续期',
-    'actions.saveAndApply': '保存并应用',
-    'actions.saveSecurity': '保存安全策略',
+    'actions.saveAndApply': '保存并立即生效',
+    'actions.saveSecurity': '保存并立即生效',
     'actions.saveSettings': '保存设置',
     'actions.checkAzurePermissions': '检查权限',
     'actions.refreshLogs': '刷新日志',
@@ -690,6 +773,7 @@ const messages = {
     'forms.azureNsgSourcesHint': '每行一个 CIDR；使用 * 表示允许所有来源。',
     'auth.signIn': '登录',
     'auth.adminToken': '管理员令牌',
+    'auth.memoryOnly': '令牌仅保存在当前页面内存中，刷新页面或退出即清除。',
     'status.active': '活动',
     'status.disabled': '已禁用',
     'status.unavailable': '不可用',
@@ -835,9 +919,9 @@ const messages = {
     'msg.backendPoolUpdated': '后端池已更新并应用',
     'msg.backendPoolUpdateFailed': '后端池已更新，但协调失败：{error}',
     'msg.backendPoolDeleted': '后端池已删除',
-    'msg.routingChangeSaved': '已保存。完成路由编辑后，请点击右上角“应用待处理更改”。',
+    'msg.routingChangeSaved': '已保存草稿。请先查看变更，再确认发布。',
     'msg.logsRefreshed': '日志已刷新',
-    'msg.confirmDeleteResource': '确定删除{type}“{name}”吗？',
+    'msg.confirmDeleteResource': '从草稿中移除{type}“{name}”吗？在查看并应用变更前，线上流量不变。',
     'msg.noBackendTargets': '请至少添加一个后端地址',
     'msg.routeBound': '容器路由已绑定并应用',
     'msg.routeBindFailed': '容器路由已保存，但协调失败：{error}',
@@ -890,7 +974,7 @@ const messages = {
     'msg.settingsUnavailable': '当前运行环境不支持设置持久化。',
     'msg.configurationExported': '配置压缩包已下载',
     'msg.configurationExportInvalid': '服务器返回的配置压缩包无效。请刷新页面后重试。',
-    'msg.configurationImported': '已校验 {listeners} 个监听器、{pools} 个后端池、{rules} 条路由规则和 {subjects} 个证书域名。当前尚未持久化，请点击右上角“应用待处理更改”。',
+    'msg.configurationImported': '已校验 {listeners} 个监听器、{pools} 个后端池、{rules} 条路由规则和 {subjects} 个证书域名。导入草稿仅保存在内存中，请查看变更后再确认发布。',
     'msg.selectConfigurationArchive': '请先选择配置 ZIP 压缩包。',
     'msg.applyImportedFirst': '请先应用已导入的配置，再修改设置或证书策略。',
     'settings.deploymentNote': 'Deployment 会影响 Docker 发现和 Azure 客户端。此处保存为进程下次启动配置；网络模式、Socket 挂载和端口发布也必须符合所选部署方式。',
@@ -910,13 +994,87 @@ const messages = {
     'settings.configurationImportTitle': '导入',
     'settings.configurationImportNote': 'ZIP 会先完成解压、规范化和 Caddy 渲染检查，再载入内存草稿。应用后才写入本地并启用路由与证书策略；Deployment 和 Azure 启动期设置需重启生效。',
     'settings.configurationValidatedTitle': '已校验的导入内容',
-    'settings.configurationPending': '已导入的配置通过校验，正在等待应用。在此之前不能保存设置或证书策略变更。',
+    'settings.configurationPending': '请先查看并应用或丢弃导入草稿，再保存设置或证书策略。',
     'msg.protectedPolicyRequired': '请至少保留一种受保护路由令牌 Header。',
     'dashboard.reconcileIssue': '最近一次协调未能完整应用生成的配置。',
     'dashboard.noRoutes': '当前没有已保存路由。添加路由后即可发布服务。',
     'dashboard.dockerIssue': 'Docker 发现需要处理：{details}',
     'dashboard.azureIssue': 'Azure 集成已启用但配置不完整：{details}',
-    'routes.pendingApply': '路由更改已保存但尚未生效。完成编辑后，请点击右上角“应用待处理更改”。',
+    'routes.pendingApply': '已保存的编辑为草稿。下方线上健康状态来自已生效的路由。',
+    'routes.live': '线上健康',
+    'routes.draft': '草稿差异',
+    'routes.unchanged': '无草稿差异',
+    'routes.notServing': '未上线',
+    'routes.details': '规则详情',
+    'routes.sampled': '探测于 {time}',
+    'runtime.version': '网关构建版本',
+    'runtime.commit': '构建提交',
+    'runtime.digest': '镜像摘要',
+    'runtime.revisions': '路由修订',
+    'runtime.revisionPair': '期望 {desired} · 已应用 {applied}',
+    'runtime.ready': '已就绪',
+    'runtime.notReady': '未就绪',
+    'runtime.unconfirmed': '运行态未确认',
+    'runtime.confirmed': '最近确认：修订 {revision} · {time}',
+    'runtime.sampled': '采样于 {time}',
+    'runtime.healthSample': '上游探测采样',
+    'runtime.certSample': '活动证书清单采样',
+    'runtime.certAlerts': '活动证书告警',
+    'dashboard.unconfirmed': '无法确认 Caddy 正在运行的路由修订。请重新协调已应用配置以恢复。',
+    'dashboard.cloudIssue': '路由已提交，但云同步未完成。重试不会发布草稿。',
+    'dashboard.draft': '有待处理的草稿。请先查看变更，再决定是否切换线上流量。',
+    'dashboard.upstreamIssue': '线上上游异常（{count}）：{hosts}',
+    'dashboard.certIssue': '{subjects}：{state} · 到期于 {time}',
+    'dashboard.certUnknown': '活动证书告警未知。请查看证书清单，以核实覆盖范围和到期时间。',
+    'dashboard.diagnostics': '诊断与恢复',
+    'changes.apply': '预览草稿变更',
+    'changes.rollback': '预览路由回滚',
+    'changes.loading': '正在读取预览…',
+    'changes.invalid': '预览不可用。请刷新状态后重新查看。',
+    'changes.noDraft': '没有待应用的草稿。请关闭预览并刷新状态。',
+    'changes.stale': '配置已更改。请重新查看最新预览，再次确认。',
+    'changes.reload': '获取最新预览',
+    'changes.readOnly': '预览不执行更改。网络影响仅为本地估算，实际云端差异将在协调时核实。',
+    'changes.rollbackScope': '仅将监听器、后端池和规则恢复到上一成功路由版本；不会回退设置、令牌、证书、私钥、实例身份或云资源。',
+    'changes.rollbackTarget': '恢复路由修订 {revision}',
+    'changes.importScope': 'ZIP 导入：下列有变化的设置和证书策略也将生效，路由回滚不能撤销这些非路由项。导入的部署或 Azure 启动配置需重启后生效。',
+    'changes.listener': '监听器',
+    'changes.pool': '后端池',
+    'changes.rule': '路由规则',
+    'changes.settings': '控制台设置',
+    'changes.certificate': '证书策略',
+    'changes.protectedRoutes': '受保护路由访问策略',
+    'changes.added': '新增',
+    'changes.changed': '修改',
+    'changes.removed': '删除',
+    'changes.resources': '本次变更',
+    'changes.before': '变更前',
+    'changes.after': '变更后',
+    'changes.ignored': '忽略的规则',
+    'changes.network': '预计网络和证书变化',
+    'changes.dnsAdded': '新增 DNS 域名',
+    'changes.dnsRemoved': '移除 DNS 域名',
+    'changes.portsAdded': '新增 NSG 端口',
+    'changes.portsRemoved': '移除 NSG 端口',
+    'changes.subjectsAdded': '新增证书域名',
+    'changes.subjectsRemoved': '移除证书域名',
+    'changes.confirmApply': '确认应用',
+    'changes.confirmRollback': '确认回滚路由',
+    'changes.discard': '丢弃草稿…',
+    'changes.confirmDiscard': '确认丢弃',
+    'changes.discardDraft': '确认丢弃本次预览的草稿？线上流量不变。',
+    'changes.discardImport': '确认取消导入并恢复导入前的本地草稿？线上流量不变。',
+    'changes.discarded': '草稿已丢弃，线上流量未改变。',
+    'changes.importDiscarded': '已取消导入并恢复导入前的本地草稿，线上流量未改变。',
+    'changes.result': 'Caddy：{caddy}。本地路由修订：{local}。云端：{cloud}。',
+    'changes.committed': '已提交',
+    'changes.notCommitted': '未提交',
+    'changes.notRun': '未执行',
+    'changes.cloudFailed': '同步未完成',
+    'changes.cloudDone': '已同步',
+    'changes.retryDone': '仅重新协调了已应用配置，未发布草稿。',
+    'changes.immediatePartial': '已保存并在本机生效，但云同步未完成：{error}',
+    'settings.activation': '令牌轮换立即生效，部署模式和 Azure 客户端变更需重启后生效。',
     'logs.allLevels': '全部级别',
     'logs.allSources': '全部来源',
     'logs.routingActivity': '路由活动',
@@ -1005,18 +1163,22 @@ const backendMessageKeys = new Map([
   ['apply the imported configuration before changing settings or certificate policy', 'msg.applyImportedFirst']
 ]);
 
-document.addEventListener('alpine:init', () => {
-  Alpine.data('gatewayApp', () => ({
-    token: localStorage.getItem('gatewayToken') || '',
+function emptySession() {
+  return {
+    token: '',
     loginToken: '',
     loginError: '',
-    locale: localStorage.getItem('gatewayLocale') || defaultLocale,
     activeView: 'dashboard',
+    menuOpen: false,
     alert: '',
     notice: '',
     lastUpdated: null,
     isRefreshing: false,
     isActing: false,
+    rotatingToken: false,
+    detailLoading: false,
+    certificateLoaded: false,
+    discoveryLoaded: false,
     certificateDirty: false,
     securityDirty: false,
     systemDirty: false,
@@ -1025,6 +1187,15 @@ document.addEventListener('alpine:init', () => {
     securityForm: emptySecurityForm(),
     systemForm: emptySystemForm(),
     routeSection: 'routingRules',
+    editor: '',
+    editorOpener: null,
+    reviewMode: '',
+    review: null,
+    reviewError: '',
+    reviewLoading: false,
+    reviewSubmitting: false,
+    discardRequested: false,
+    reviewOpener: null,
     editingListenerId: '',
     editingBackendPoolId: '',
     editingRoutingRuleId: '',
@@ -1047,7 +1218,17 @@ document.addEventListener('alpine:init', () => {
     configurationImportResult: null,
     listenerForm: emptyListenerForm(),
     backendPoolForm: emptyBackendPoolForm(),
-    routingRuleForm: emptyRoutingRuleForm(),
+    routingRuleForm: emptyRoutingRuleForm()
+  };
+}
+
+document.addEventListener('alpine:init', () => {
+  Alpine.data('gatewayApp', () => ({
+    ...emptySession(),
+    locale: localStorage.getItem('gatewayLocale') || defaultLocale,
+    sessionEpoch: 0,
+    detailRequest: 0,
+    reviewRequest: 0,
     navItems: [
       { view: 'dashboard', label: 'nav.dashboard' },
       { view: 'routes', label: 'nav.routes' },
@@ -1060,14 +1241,11 @@ document.addEventListener('alpine:init', () => {
     ],
 
     init() {
+      localStorage.removeItem('gatewayToken');
       if (!supportedLocales.includes(this.locale)) this.locale = 'en';
-      this.loginToken = this.token;
       this.applyLocale();
       this.$watch('locale', () => this.applyLocale());
-      this.$nextTick(() => {
-        if (!this.token) this.openLogin();
-        else this.refreshAll({ forceCertificate: true });
-      });
+      this.$nextTick(() => this.openLogin());
     },
 
     applyLocale() {
@@ -1079,133 +1257,224 @@ document.addEventListener('alpine:init', () => {
     async login() {
       const token = this.loginToken.trim();
       if (!token || this.isActing) return;
+      const session = ++this.sessionEpoch;
       this.loginError = '';
       this.token = token;
       this.isActing = true;
       try {
-        await this.api('/api/status');
-        localStorage.setItem('gatewayToken', token);
+        const status = await this.api('/api/status');
+        this.checkSession(session);
+        this.loginToken = '';
         this.closeLogin();
-        await this.refreshAll({ forceCertificate: true });
+        await this.refreshAll({ status });
       } catch (error) {
-        this.clearSession(error.status === 401 ? this.t('msg.invalidAdminToken') : this.translateBackendText(error.message));
+        if (this.sessionEpoch !== session) return;
+        if (error.status === 401) this.clearSession();
+        else this.loginError = this.translateBackendText(error.message);
       } finally {
-        this.isActing = false;
+        if (this.sessionEpoch === session) this.isActing = false;
       }
     },
 
     signOut() {
-      localStorage.removeItem('gatewayToken');
-      this.token = '';
-      this.loginToken = '';
-      this.loginError = '';
-      this.status = null;
-      this.containers = [];
-      this.discoveryWarning = '';
-      this.bindForms = {};
-      this.certificateForm = emptyCertificateForm();
-      this.certificateRuntime = emptyCertificateRuntime();
-      this.logEntries = [];
-      this.logsLoaded = false;
-      this.configurationFileName = '';
-      this.configurationImportResult = null;
-      this.settings = null;
-      this.securityForm = emptySecurityForm();
-      this.systemForm = emptySystemForm();
-      this.certificateDirty = false;
-      this.securityDirty = false;
-      this.systemDirty = false;
-      this.routeSection = 'routingRules';
-      this.listenerForm = emptyListenerForm();
-      this.backendPoolForm = emptyBackendPoolForm();
-      this.routingRuleForm = emptyRoutingRuleForm();
-      this.editingListenerId = '';
-      this.editingBackendPoolId = '';
-      this.editingRoutingRuleId = '';
-      this.resourceToDelete = null;
-      this.lastUpdated = null;
-      this.activeView = 'dashboard';
-      this.clearMessages();
-      this.openLogin();
+      this.clearSession('');
     },
 
     clearSession(message = this.t('msg.invalidAdminToken')) {
-      this.token = '';
+      this.sessionEpoch++;
+      for (const dialog of this.$root?.querySelectorAll('dialog[open]') || []) dialog.close();
+      for (const details of this.$root?.querySelectorAll('details[open]') || []) details.open = false;
+      if (this.$refs?.configurationImportInput) this.$refs.configurationImportInput.value = '';
+      Object.assign(this, emptySession());
       localStorage.removeItem('gatewayToken');
       this.loginError = message;
+      this.updateDocumentTitle();
       this.openLogin();
     },
 
+    checkSession(session, token = this.token) {
+      if (this.sessionEpoch !== session || this.token !== token) throw Object.assign(new Error(), { staleSession: true });
+    },
+
     async refreshAll(options = {}) {
-      if (this.isRefreshing) return;
+      if (this.isRefreshing || this.rotatingToken || !this.token) return;
+      const session = this.sessionEpoch;
+      const view = this.activeView;
       this.isRefreshing = true;
       try {
         this.clearMessages();
-        const [statusResult, discoveryResult, certificateResult, settingsResult] = await Promise.allSettled([
-          this.api('/api/status'),
-          this.api('/api/discovery/containers'),
-          this.api('/api/certificate'),
+        const results = await Promise.allSettled([
+          options.status || this.api('/api/status'),
           this.api('/api/settings')
         ]);
-        const errors = [];
+        if (session !== this.sessionEpoch) return;
+        const [statusResult, settingsResult] = results;
+        const errors = results.filter((result) => result.status === 'rejected' && !result.reason.staleSession).map((result) => result.reason);
+        if (errors.some((error) => error.status === 401)) {
+          this.clearSession();
+          return;
+        }
         if (statusResult.status === 'fulfilled') {
           this.status = statusResult.value;
+          this.lastUpdated = new Date();
           if (!this.configurationImportPending()) this.configurationImportResult = null;
           if (!this.discoveryVisible() && this.activeView === 'discovery') {
-            this.activeView = 'dashboard';
-            this.updateDocumentTitle();
+            this.setActiveView('dashboard');
           }
-        } else {
-          errors.push(statusResult.reason);
-        }
-        if (discoveryResult.status === 'fulfilled') {
-          const discovery = discoveryResult.value;
-          this.discoveryWarning = discovery.warning || '';
-          this.containers = discovery.containers || [];
-          this.containers.forEach((container) => this.ensureBindForm(container));
-        } else {
-          errors.push(discoveryResult.reason);
-        }
-        if (certificateResult.status === 'fulfilled') {
-          if (!this.certificateDirty || options.forceCertificate) this.setCertificateForm(certificateResult.value);
-          else this.setCertificateRuntime(certificateResult.value.runtime);
-        } else {
-          errors.push(certificateResult.reason);
         }
         if (settingsResult.status === 'fulfilled') {
           const force = Boolean(options.forceSettings);
           this.setSettingsForms(settingsResult.value, { security: force, system: force });
-        } else {
-          errors.push(settingsResult.reason);
         }
-        this.lastUpdated = new Date();
-        if (errors.length > 0) {
-          const authError = errors.find((error) => error.status === 401);
-          if (authError) {
-            this.clearSession();
-          } else {
-            this.showAlert(errors.map((error) => this.translateBackendText(error.message)).join('; '));
-          }
-        }
+        if (view === this.activeView && !options.summaryOnly) await this.loadViewDetails(view, options);
+        if (session === this.sessionEpoch && errors.length) this.showAlert(errors.map((error) => this.translateBackendText(error.message)).join('; '));
       } finally {
-        this.isRefreshing = false;
+        if (session === this.sessionEpoch) this.isRefreshing = false;
       }
     },
 
-    async reconcile() {
-      await this.runAction(async () => {
-        const result = await this.api('/api/reconcile', { method: 'POST' });
+    async retryApplied() {
+      await this.runAction(async (check) => {
+        const result = await this.api('/api/reconcile/retry', { method: 'POST' });
+        check();
         await this.refreshAll();
-        this.showReconcileOutcome(result, 'msg.reconcileComplete', 'msg.reconcileFailed');
+        check();
+        if (result?.runtimeUnconfirmed) this.showAlert(this.t('dashboard.unconfirmed') + (result.error ? ' ' + this.translateBackendText(result.error) : ''));
+        else if (result?.caddyLoaded && result.committed !== false && result.azure?.error) this.showAlert(this.t('dashboard.cloudIssue') + ' ' + this.translateBackendText(result.azure.error));
+        else this.showReconcileOutcome(result, 'changes.retryDone', 'msg.reconcileFailed');
       });
     },
 
     routingChangesPending() {
-      return Boolean(this.status?.routingChangesPending);
+      return Boolean(this.status?.routingChangesPending || this.configurationImportPending() || this.status?.routing?.changeCount > 0);
     },
 
-    applyButtonText() {
-      return this.t(this.routingChangesPending() ? 'actions.applyPending' : 'actions.apply');
+    reviewButtonText() {
+      return this.format('actions.review', { count: this.status?.routing?.changeCount ?? '—' });
+    },
+
+    canRollback() {
+      return this.status?.routing?.previousRevision != null && !this.routingChangesPending();
+    },
+
+    async openReview(mode, opener) {
+      if (this.busy() || this.reviewMode || !(mode === 'apply' ? this.routingChangesPending() : mode === 'rollback' && this.canRollback())) return;
+      this.reviewOpener = opener || document.activeElement;
+      this.reviewMode = mode;
+      this.$refs.reviewDialog.showModal();
+      await this.loadReview();
+    },
+
+    async loadReview() {
+      if (!this.reviewMode || this.reviewSubmitting) return;
+      const mode = this.reviewMode;
+      const request = ++this.reviewRequest;
+      const session = this.sessionEpoch;
+      this.review = null;
+      this.reviewError = '';
+      this.discardRequested = false;
+      this.reviewLoading = true;
+      try {
+        const review = await this.api('/api/changes?mode=' + mode);
+        if (request !== this.reviewRequest || session !== this.sessionEpoch) return;
+        if (review?.mode !== mode || !review.reviewId) throw new Error(this.t('changes.invalid'));
+        if (mode === 'apply' && !review.importPending && review.desiredRevision === review.appliedRevision) throw new Error(this.t('changes.noDraft'));
+        this.review = review;
+      } catch (error) {
+        if (session !== this.sessionEpoch || error.staleSession) return;
+        if (error.status === 401) this.clearSession();
+        else if (request === this.reviewRequest) this.reviewError = error.status === 409 ? this.t('changes.stale') : this.translateBackendText(error.message);
+      } finally {
+        if (session === this.sessionEpoch && request === this.reviewRequest) this.reviewLoading = false;
+      }
+    },
+
+    closeReview() {
+      if (this.reviewSubmitting) return;
+      this.reviewRequest++;
+      const opener = this.reviewOpener;
+      this.$refs.reviewDialog.close();
+      this.reviewMode = '';
+      this.review = null;
+      this.reviewOpener = null;
+      this.reviewError = '';
+      this.reviewLoading = false;
+      this.discardRequested = false;
+      this.restoreFocus(opener);
+    },
+
+    askDiscard() {
+      if (!this.review || this.review.mode !== 'apply' || this.reviewSubmitting) return;
+      this.discardRequested = true;
+      this.$nextTick(() => this.$refs.confirmDiscard?.focus());
+    },
+
+    async confirmReview(discard = false) {
+      const review = this.review;
+      if (!review || this.reviewSubmitting || this.busy() || (discard && (review.mode !== 'apply' || !this.discardRequested))) return;
+      const session = this.sessionEpoch;
+      this.reviewSubmitting = true;
+      await this.runAction(async () => {
+        let result;
+        try {
+          result = await this.api('/api/changes/' + (discard ? 'discard' : 'apply'), {
+            method: 'POST', body: JSON.stringify({ mode: review.mode, reviewId: review.reviewId })
+          });
+        } catch (error) {
+          if (session !== this.sessionEpoch || error.staleSession) return;
+          if (error.status === 401) { this.clearSession(); return; }
+          this.review = null;
+          this.discardRequested = false;
+          this.reviewError = error.status === 409 ? this.t('changes.stale') : this.translateBackendText(error.message);
+          await this.refreshAll({ summaryOnly: true });
+          this.checkSession(session);
+          this.$nextTick(() => { if (this.reviewMode && this.sessionEpoch === session) this.$refs.reloadPreview?.focus(); });
+          return;
+        }
+        this.checkSession(session);
+        const importResolved = review.importPending && (discard || result?.committed);
+        if (importResolved) this.invalidateCertificateForm();
+        await this.refreshAll({ forceSettings: importResolved, forceCertificate: importResolved });
+        this.checkSession(session);
+        this.reviewSubmitting = false;
+        this.closeReview();
+        if (discard) this.showNotice(this.t(review.importPending ? 'changes.importDiscarded' : 'changes.discarded'));
+        else this.showPublicationOutcome(result);
+      });
+      if (session === this.sessionEpoch) this.reviewSubmitting = false;
+    },
+
+    networkImpact() {
+      return ['dnsAdded', 'dnsRemoved', 'portsAdded', 'portsRemoved', 'subjectsAdded', 'subjectsRemoved']
+        .filter((key) => this.review?.network?.[key]?.length)
+        .map((key) => ({ label: this.t('changes.' + key), value: this.review.network[key].join(', ') }));
+    },
+
+    changeName(change) {
+      if (change.kind === 'certificate') return this.t('sections.certificatePolicy');
+      if (change.kind === 'settings') {
+        const label = { security: 'sections.securityBaseline', protectedRoutes: 'changes.protectedRoutes', deploymentMode: 'forms.deploymentMode', azure: 'sections.azureSettings' }[change.id];
+        if (typeof label === 'string') return this.t(label);
+      }
+      return change.name || change.id;
+    },
+
+    showPublicationOutcome(result) {
+      const committed = result?.committed === true;
+      const partial = committed && (result.azure?.error || result.error);
+      const cloud = !committed ? 'changes.notRun' : partial ? 'changes.cloudFailed' :
+        result.azure?.enabled ? 'changes.cloudDone' : 'status.disabled';
+      const message = this.format('changes.result', {
+        caddy: this.t(result?.runtimeUnconfirmed ? 'runtime.unconfirmed' : result?.caddyLoaded ? 'status.loaded' : 'msg.caddyNotLoaded'),
+        local: this.t(committed ? 'changes.committed' : 'changes.notCommitted'),
+        cloud: this.t(cloud)
+      }) + (committed && this.settings?.restartRequired ? ' ' + this.t('status.restartRequired') : '');
+      if (!committed || result.runtimeUnconfirmed || partial) {
+        const error = result?.error || result?.azure?.error;
+        this.showAlert(error ? message + ' ' + this.translateBackendText(error) : message);
+      } else {
+        this.showNotice(message);
+      }
     },
 
     async saveListener() {
@@ -1218,20 +1487,22 @@ document.addEventListener('alpine:init', () => {
         port: Number(this.listenerForm.port),
         protocol: this.listenerForm.protocol
       };
-      await this.runAction(async () => {
+      await this.runAction(async (check) => {
         const result = await this.api(editingID ? '/api/listeners/' + encodeURIComponent(editingID) : '/api/listeners', {
           method: editingID ? 'PUT' : 'POST',
           body: JSON.stringify(listener)
         });
+        check();
         const listenerID = result.listener.id;
-        this.resetListenerForm();
         await this.refreshAll();
+        check();
+        this.closeEditor(true);
         if (!this.routingRuleForm.listenerId) this.routingRuleForm.listenerId = listenerID;
         this.showNotice(this.t('msg.routingChangeSaved'));
       });
     },
 
-    beginEditListener(listener) {
+    beginEditListener(listener, opener) {
       this.editingListenerId = listener.id;
       this.listenerForm = {
         name: listener.name || '',
@@ -1239,7 +1510,7 @@ document.addEventListener('alpine:init', () => {
         port: Number(listener.port) || 443,
         protocol: listener.protocol || 'https'
       };
-      this.focusFormHeading('#listener-form-heading');
+      this.openEditor('listeners', opener);
     },
 
     resetListenerForm() {
@@ -1267,26 +1538,28 @@ document.addEventListener('alpine:init', () => {
         return { ...(preserved || {}), ...target };
       });
       const pool = { ...(existing || {}), name: this.backendPoolForm.name, targets };
-      await this.runAction(async () => {
+      await this.runAction(async (check) => {
         const result = await this.api(editingID ? '/api/backend-pools/' + encodeURIComponent(editingID) : '/api/backend-pools', {
           method: editingID ? 'PUT' : 'POST',
           body: JSON.stringify(pool)
         });
+        check();
         const backendPoolID = result.backendPool.id;
-        this.resetBackendPoolForm();
         await this.refreshAll();
+        check();
+        this.closeEditor(true);
         if (!this.routingRuleForm.backendPoolId) this.routingRuleForm.backendPoolId = backendPoolID;
         this.showNotice(this.t('msg.routingChangeSaved'));
       });
     },
 
-    beginEditBackendPool(pool) {
+    beginEditBackendPool(pool, opener) {
       this.editingBackendPoolId = pool.id;
       this.backendPoolForm = {
         name: pool.name || '',
         targetsText: (pool.targets || []).map((target) => formatBackendTarget(target)).join('\n')
       };
-      this.focusFormHeading('#backend-pool-form-heading');
+      this.openEditor('backendPools', opener);
     },
 
     resetBackendPoolForm() {
@@ -1314,18 +1587,20 @@ document.addEventListener('alpine:init', () => {
         exposure: this.routingRuleForm.exposure,
         enabled: Boolean(this.routingRuleForm.enabled)
       };
-      await this.runAction(async () => {
-        const result = await this.api(editingID ? '/api/routing-rules/' + encodeURIComponent(editingID) : '/api/routing-rules', {
+      await this.runAction(async (check) => {
+        await this.api(editingID ? '/api/routing-rules/' + encodeURIComponent(editingID) : '/api/routing-rules', {
           method: editingID ? 'PUT' : 'POST',
           body: JSON.stringify(rule)
         });
-        this.resetRoutingRuleForm();
+        check();
         await this.refreshAll();
+        check();
+        this.closeEditor(true);
         this.showNotice(this.t('msg.routingChangeSaved'));
       });
     },
 
-    beginEditRoutingRule(rule) {
+    beginEditRoutingRule(rule, opener) {
       this.editingRoutingRuleId = rule.id;
       this.routingRuleForm = {
         name: rule.name || '',
@@ -1339,7 +1614,7 @@ document.addEventListener('alpine:init', () => {
         exposure: rule.exposure || 'public',
         enabled: Boolean(rule.enabled)
       };
-      this.focusFormHeading('#routing-rule-form-heading');
+      this.openEditor('routingRules', opener);
     },
 
     resetRoutingRuleForm() {
@@ -1388,21 +1663,44 @@ document.addEventListener('alpine:init', () => {
         routingRule: { endpoint: '/api/routing-rules/', editingID: this.editingRoutingRuleId, reset: () => this.resetRoutingRuleForm(), success: 'msg.routeDeleted', failure: 'msg.routeDeleteFailed' }
       }[target.kind];
       if (!settings) return;
-      await this.runAction(async () => {
+      await this.runAction(async (check) => {
         await this.api(settings.endpoint + encodeURIComponent(target.resource.id), { method: 'DELETE' });
+        check();
         if (settings.editingID === target.resource.id) settings.reset();
         await this.refreshAll();
+        check();
         this.showNotice(this.t('msg.routingChangeSaved'));
       });
     },
 
-    focusFormHeading(selector) {
+    openEditor(section, opener) {
+      this.clearMessages();
+      this.editor = section;
+      this.editorOpener = opener || this.$refs[section + 'Add'];
       this.$nextTick(() => {
-        const heading = this.$root.querySelector(selector);
-        if (heading) {
-          heading.setAttribute('tabindex', '-1');
-          heading.focus({ preventScroll: false });
-        }
+        if (this.editor === section) this.$refs[section + 'Editor'].showModal();
+      });
+    },
+
+    closeEditor(saved = false) {
+      const section = this.editor;
+      if (!section || (this.isActing && !saved)) return;
+      const opener = this.editorOpener;
+      this.$refs[section + 'Editor'].close();
+      if (section === 'listeners') this.resetListenerForm();
+      if (section === 'backendPools') this.resetBackendPoolForm();
+      if (section === 'routingRules') this.resetRoutingRuleForm();
+      this.editor = '';
+      this.editorOpener = null;
+      this.restoreFocus(opener, this.$refs[section + 'Add']);
+    },
+
+    restoreFocus(opener, fallback) {
+      const session = this.sessionEpoch;
+      this.$nextTick(() => {
+        if (session !== this.sessionEpoch) return;
+        const target = [opener, fallback, this.$refs.pageHeading].find((item) => item?.isConnected && !item.disabled && item.getClientRects().length);
+        target?.focus();
       });
     },
 
@@ -1420,9 +1718,11 @@ document.addEventListener('alpine:init', () => {
         exposure: form.exposure,
         https: form.https
       };
-      await this.runAction(async () => {
+      await this.runAction(async (check) => {
         await this.api('/api/discovery/bind', { method: 'POST', body: JSON.stringify(payload) });
+        check();
         await this.refreshAll();
+        check();
         this.showNotice(this.t('msg.routingChangeSaved'));
       });
     },
@@ -1456,22 +1756,18 @@ document.addEventListener('alpine:init', () => {
           }
         }
       };
-      return this.runAction(async () => {
+      return this.runAction(async (check) => {
         const result = await this.api('/api/certificate', { method: 'PUT', body: JSON.stringify(payload) });
+        check();
         this.setCertificateForm(result.certificate);
-        await this.refreshAll({ forceCertificate: true });
+        await this.refreshAll({ summaryOnly: true });
+        check();
         this.showReconcileOutcome(result.reconcile, successKey, 'msg.certificateSaveFailed');
       });
     },
 
     async refreshCertificateStatus() {
-      await this.runAction(async () => {
-        const certificate = await this.api('/api/certificate');
-        if (this.certificateDirty) this.setCertificateRuntime(certificate.runtime);
-        else this.setCertificateForm(certificate);
-        this.lastUpdated = new Date();
-        this.showNotice(this.t('msg.certificateStatusRefreshed'));
-      });
+      await this.loadViewDetails('certificates', { showMessage: true });
     },
 
     async enableEarlyRenewal() {
@@ -1480,9 +1776,10 @@ document.addEventListener('alpine:init', () => {
         return;
       }
       const previousRatio = this.certificateForm.renewalWindowRatio;
+      const session = this.sessionEpoch;
       this.certificateForm.renewalWindowRatio = 0.5;
       const saved = await this.saveCertificate('msg.earlyRenewalEnabled');
-      if (!saved) this.certificateForm.renewalWindowRatio = previousRatio;
+      if (!saved && this.sessionEpoch === session) this.certificateForm.renewalWindowRatio = previousRatio;
     },
 
     async refreshCertificate() {
@@ -1490,10 +1787,12 @@ document.addEventListener('alpine:init', () => {
         this.showAlert(this.t('msg.unsavedCertificate'));
         return;
       }
-      await this.runAction(async () => {
+      await this.runAction(async (check) => {
         const result = await this.api('/api/certificate/refresh', { method: 'POST' });
+        check();
         this.setCertificateForm(result.certificate);
-        await this.refreshAll({ forceCertificate: true });
+        await this.refreshAll({ summaryOnly: true });
+        check();
         this.showReconcileOutcome(result.reconcile, 'msg.certificateRefreshed', 'msg.certificateRefreshFailed');
       });
     },
@@ -1519,10 +1818,12 @@ document.addEventListener('alpine:init', () => {
           allowAdminTokenHeader: Boolean(this.securityForm.allowAdminTokenHeader)
         }
       };
-      await this.runAction(async () => {
+      await this.runAction(async (check) => {
         const result = await this.api('/api/settings/security', { method: 'PUT', body: JSON.stringify(payload) });
+        check();
         this.setSettingsForms(result.settings, { security: true });
         await this.refreshAll();
+        check();
         this.showReconcileOutcome(result.reconcile, 'msg.securitySaved', 'msg.securitySaveFailed');
       });
     },
@@ -1546,15 +1847,18 @@ document.addEventListener('alpine:init', () => {
 
     async checkAzurePermissions() {
       this.azurePermissionCheck = null;
-      await this.runAction(async () => {
-        this.azurePermissionCheck = await this.api('/api/settings/azure/permissions', {
+      await this.runAction(async (check) => {
+        const result = await this.api('/api/settings/azure/permissions', {
           method: 'POST',
           body: JSON.stringify({ azure: this.azureFormPayload() })
         });
+        check();
+        this.azurePermissionCheck = result;
       });
     },
 
     async saveSystemSettings() {
+      if (this.busy() || !this.token) return;
       const newToken = this.systemForm.adminToken.trim();
       if (newToken && !validAdminToken(newToken)) {
         this.showAlert(this.t('msg.invalidAdminTokenFormat'));
@@ -1565,22 +1869,28 @@ document.addEventListener('alpine:init', () => {
         adminToken: newToken,
         azure: this.azureFormPayload()
       };
-      await this.runAction(async () => {
+      // Requests from before rotation must not expire the replacement login.
+      if (newToken) { this.sessionEpoch++; this.rotatingToken = true; }
+      const session = this.sessionEpoch;
+      await this.runAction(async (check) => {
         const result = await this.api('/api/settings/system', { method: 'PUT', body: JSON.stringify(payload) });
+        check();
         if (newToken) {
           this.token = newToken;
-          this.loginToken = newToken;
-          localStorage.setItem('gatewayToken', newToken);
+          this.rotatingToken = false;
         }
         this.setSettingsForms(result.settings, { system: true });
         await this.refreshAll();
+        check();
         const reconcileError = result.reconcile ? this.reconcileError(result.reconcile) : '';
         if (reconcileError) {
-          this.showAlert(reconcileError);
+          const issue = result.reconcile.caddyLoaded ? this.format('changes.immediatePartial', { error: reconcileError }) : reconcileError;
+          this.showAlert(issue + (result.settings?.restartRequired ? ' ' + this.t('status.restartRequired') : ''));
         } else {
           this.showNotice(this.t(result.settings?.restartRequired ? 'msg.settingsSavedRestart' : 'msg.settingsSaved'));
         }
       });
+      if (session === this.sessionEpoch) this.rotatingToken = false;
     },
 
     configurationImportPending() {
@@ -1593,14 +1903,12 @@ document.addEventListener('alpine:init', () => {
     },
 
     async exportConfiguration() {
-      await this.runAction(async () => {
-        const response = await fetch('/api/settings/configuration', {
-          headers: { 'Authorization': 'Bearer ' + this.token }
-        });
-        if (!response.ok) throw await this.responseError(response);
-        const data = await response.arrayBuffer();
+      await this.runAction(async (check) => {
+        const { data, disposition } = await this.api('/api/settings/configuration', {}, async (response) => ({
+          data: await response.arrayBuffer(), disposition: response.headers.get('Content-Disposition') || ''
+        }));
+        check();
         if (!validConfigurationArchive(data)) throw new Error(this.t('msg.configurationExportInvalid'));
-        const disposition = response.headers.get('Content-Disposition') || '';
         const filenameMatch = disposition.match(/filename="?([^";]+)"?/i);
         const fallbackDate = new Date().toISOString().slice(0, 10).replaceAll('-', '');
         const download = document.createElement('a');
@@ -1622,16 +1930,19 @@ document.addEventListener('alpine:init', () => {
         this.showAlert(this.t('msg.selectConfigurationArchive'));
         return;
       }
-      await this.runAction(async () => {
+      await this.runAction(async (check) => {
         const result = await this.api('/api/settings/configuration', {
           method: 'POST',
           headers: { 'Content-Type': 'application/zip' },
           body: archive
         });
+        check();
         this.configurationImportResult = result;
         this.configurationFileName = '';
         this.$refs.configurationImportInput.value = '';
-        await this.refreshAll({ forceCertificate: true, forceSettings: true });
+        this.invalidateCertificateForm();
+        await this.refreshAll({ forceSettings: true });
+        check();
         this.showNotice(this.format('msg.configurationImported', {
           listeners: result.listeners,
           pools: result.backendPools,
@@ -1740,47 +2051,47 @@ document.addEventListener('alpine:init', () => {
     },
 
     async runAction(action) {
-      if (this.isActing) return false;
+      if (this.isActing || !this.token) return false;
+      const session = this.sessionEpoch;
       this.isActing = true;
       try {
         this.clearMessages();
-        await action();
-        return true;
+        await action(() => this.checkSession(session));
+        return session === this.sessionEpoch;
       } catch (error) {
-        this.handleActionError(error);
+        if (session === this.sessionEpoch) this.handleActionError(error);
         return false;
       } finally {
-        this.isActing = false;
+        if (session === this.sessionEpoch) this.isActing = false;
       }
     },
 
     handleActionError(error) {
-      this.showAlert(error.message);
+      if (error.staleSession) return;
       if (error.status === 401) this.clearSession();
+      else this.showAlert(error.message);
     },
 
-    async api(path, options = {}) {
-      const response = await fetch(path, {
-        ...options,
-        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + this.token, ...(options.headers || {}) }
-      });
-      const text = await response.text();
-      let payload = null;
-      if (text) {
-        try {
-          payload = JSON.parse(text);
-        } catch {
-          const error = new Error(response.ok ? 'server returned an invalid JSON response' : text);
-          error.status = response.status;
-          throw error;
-        }
-      }
-      if (!response.ok) {
-        const error = new Error(payload?.error || response.statusText);
-        error.status = response.status;
+    async api(path, options = {}, read) {
+      const session = this.sessionEpoch, token = this.token;
+      try {
+        const response = await fetch(path, {
+          ...options, cache: 'no-store',
+          headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token, ...(options.headers || {}) }
+        });
+        this.checkSession(session, token);
+        if (response.status === 401) this.clearSession();
+        this.checkSession(session, token);
+        if (!response.ok) throw await this.responseError(response);
+        const payload = read ? await read(response) : await response.text();
+        this.checkSession(session, token);
+        if (read || !payload) return payload || null;
+        try { return JSON.parse(payload); }
+        catch { throw new Error('Invalid JSON response'); }
+      } catch (error) {
+        this.checkSession(session, token);
         throw error;
       }
-      return payload;
     },
 
     async responseError(response) {
@@ -1790,7 +2101,7 @@ document.addEventListener('alpine:init', () => {
         try {
           message = JSON.parse(text)?.error || message;
         } catch {
-          message = text;
+          // A proxy error page is not a trusted diagnostic.
         }
       }
       const error = new Error(message);
@@ -1800,7 +2111,9 @@ document.addEventListener('alpine:init', () => {
 
     showReconcileOutcome(result, successKey, failureKey) {
       const error = this.reconcileError(result);
-      if (error) {
+      if (error && result?.caddyLoaded && (result.azure?.error || result.error) && !result.runtimeUnconfirmed && result.committed !== false) {
+        this.showAlert(this.format('changes.immediatePartial', { error }));
+      } else if (error) {
         this.showAlert(this.format(failureKey, { error }));
       } else {
         this.showNotice(this.t(successKey));
@@ -1808,9 +2121,17 @@ document.addEventListener('alpine:init', () => {
     },
 
     reconcileError(result) {
+      if (result?.runtimeUnconfirmed) return this.t('runtime.unconfirmed');
       if (result?.error || result?.azure?.error) return this.translateBackendText(result.error || result.azure.error);
       if (!result?.caddyLoaded) return this.t('msg.caddyNotLoaded');
       return '';
+    },
+
+    invalidateCertificateForm() {
+      this.certificateLoaded = false;
+      this.certificateDirty = false;
+      this.certificateForm = emptyCertificateForm();
+      this.certificateRuntime = emptyCertificateRuntime();
     },
 
     setCertificateForm(certificate) {
@@ -1837,6 +2158,7 @@ document.addEventListener('alpine:init', () => {
         persisted: Boolean(source.persisted)
       };
       this.setCertificateRuntime(source.runtime);
+      this.certificateLoaded = true;
       this.certificateDirty = false;
     },
 
@@ -1857,11 +2179,12 @@ document.addEventListener('alpine:init', () => {
     },
 
     filteredCertificates() {
+      const priority = (certificate) => certificate.usage !== 'managed' ? 2 : certificate.state === 'valid' ? 1 : 0;
       return this.certificateRuntime.certificates.filter((certificate) => {
         if (this.certificateFilter === 'all') return true;
         if (this.certificateFilter === 'history') return ['covered', 'unreferenced'].includes(certificate.usage);
         return (certificate.usage || 'unknown') === this.certificateFilter;
-      }).sort((left, right) => Number(right.usage === 'managed') - Number(left.usage === 'managed'));
+      }).sort((left, right) => priority(left) - priority(right));
     },
 
     certificateUsage(certificate) {
@@ -1892,12 +2215,14 @@ document.addEventListener('alpine:init', () => {
       const certificate = this.certificateToArchive;
       this.cancelArchiveCertificate();
       if (!this.canArchiveCertificate(certificate)) return;
-      await this.runAction(async () => {
+      await this.runAction(async (check) => {
         const result = await this.api('/api/certificate/archive', {
           method: 'POST',
           body: JSON.stringify({ id: certificate.id, fingerprintSha256: certificate.fingerprintSha256, confirm: true })
         });
+        check();
         const refreshed = await this.api('/api/certificate');
+        check();
         this.setCertificateRuntime(refreshed.runtime);
         this.showNotice(this.format('certificates.archived', { directory: result.directory }));
       });
@@ -2013,6 +2338,7 @@ document.addEventListener('alpine:init', () => {
       };
       this.routeSection = 'listeners';
       this.setActiveView('routes');
+      this.openEditor('listeners');
       this.showNotice(this.t('msg.routePrefilled'));
     },
 
@@ -2021,19 +2347,38 @@ document.addEventListener('alpine:init', () => {
       this.routeSection = section;
     },
 
+    routeTabKey(event) {
+      const sections = ['listeners', 'backendPools', 'routingRules'];
+      const index = sections.indexOf(this.routeSection);
+      const next = { ArrowLeft: (index + 2) % 3, ArrowRight: (index + 1) % 3, Home: 0, End: 2 }[event.key];
+      if (!Number.isInteger(next)) return;
+      event.preventDefault();
+      this.setRouteSection(sections[next]);
+      this.$root.querySelector('#' + this.routeSection + '-tab').focus();
+    },
+
     setActiveView(view) {
+      if (this.rotatingToken) return;
       this.clearMessages();
+      this.menuOpen = false;
+      this.detailRequest++;
+      this.detailLoading = false;
+      this.logsLoading = false;
       this.activeView = view;
       this.updateDocumentTitle();
-      if (view === 'logs') this.refreshLogs(false);
+      const loading = view === 'dashboard' ? this.refreshAll({ summaryOnly: true }) : this.loadViewDetails(view);
       this.$nextTick(() => {
+        if (this.activeView !== view || this.editor || !this.token) return;
         window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
-        const heading = this.$root.querySelector('.topbar h1');
-        if (heading) {
-          heading.setAttribute('tabindex', '-1');
-          heading.focus({ preventScroll: true });
-        }
+        this.$refs.pageHeading.focus({ preventScroll: true });
       });
+      return loading;
+    },
+
+    closeMenu(restore = false) {
+      if (!this.menuOpen) return;
+      this.menuOpen = false;
+      if (restore) this.$refs.menuToggle.focus();
     },
 
     viewTitle() {
@@ -2103,35 +2448,53 @@ document.addEventListener('alpine:init', () => {
     },
 
     async refreshCurrentView() {
-      if (this.activeView === 'logs') await this.refreshLogs();
-      else await this.refreshAll();
+      await this.refreshAll();
     },
 
     async refreshLogs(showMessage = true) {
       if (this.logsLoading) return;
-      this.logsLoading = true;
+      await this.loadViewDetails('logs', { showMessage });
+    },
+
+    async loadViewDetails(view, options = {}) {
+      if (!this.token || this.rotatingToken || !['certificates', 'discovery', 'logs'].includes(view)) return;
+      const session = this.sessionEpoch;
+      const request = ++this.detailRequest;
+      const current = () => session === this.sessionEpoch && request === this.detailRequest;
+      this.detailLoading = true;
+      this.logsLoading = view === 'logs';
       try {
-        if (showMessage) this.clearMessages();
-        const [runtime, audit] = await Promise.all([
-          this.api('/api/logs?limit=500'),
-          this.api('/api/audit?limit=200')
-        ]);
-        const runtimeEntries = Array.isArray(runtime?.entries) ? runtime.entries : [];
-        const auditEntries = (audit?.events || []).map((event) => ({
-          time: event.time,
-          source: 'audit',
-          level: 'info',
-          message: event.event,
-          fields: event.fields || {}
-        }));
-        this.logEntries = [...runtimeEntries, ...auditEntries].sort((left, right) => new Date(right.time) - new Date(left.time));
-        this.logsLoaded = true;
-        this.lastUpdated = new Date();
-        if (showMessage) this.showNotice(this.t('msg.logsRefreshed'));
+        if (options.showMessage) this.clearMessages();
+        if (view === 'discovery') {
+          const discovery = await this.api('/api/discovery/containers');
+          if (!current()) return;
+          this.discoveryWarning = discovery.warning || '';
+          this.containers = discovery.containers || [];
+          this.containers.forEach((container) => this.ensureBindForm(container));
+          this.discoveryLoaded = true;
+        } else if (view === 'certificates') {
+          const certificate = await this.api('/api/certificate');
+          if (!current()) return;
+          if (this.certificateDirty && !options.forceCertificate) this.setCertificateRuntime(certificate.runtime);
+          else this.setCertificateForm(certificate);
+          if (options.showMessage) this.showNotice(this.t('msg.certificateStatusRefreshed'));
+        } else {
+          const [runtime, audit] = await Promise.all([this.api('/api/logs?limit=500'), this.api('/api/audit?limit=200')]);
+          if (!current()) return;
+          const auditEntries = (audit?.events || []).map((event) => ({
+            time: event.time, source: 'audit', level: 'info', message: event.event, fields: event.fields || {}
+          }));
+          this.logEntries = [...(runtime?.entries || []), ...auditEntries].sort((left, right) => new Date(right.time) - new Date(left.time));
+          this.logsLoaded = true;
+          if (options.showMessage) this.showNotice(this.t('msg.logsRefreshed'));
+        }
       } catch (error) {
-        this.handleActionError(error);
+        if (current() || (session === this.sessionEpoch && error.status === 401)) this.handleActionError(error);
       } finally {
-        this.logsLoading = false;
+        if (current()) {
+          this.logsLoading = false;
+          this.detailLoading = false;
+        }
       }
     },
 
@@ -2167,7 +2530,7 @@ document.addEventListener('alpine:init', () => {
       const request = fields.request || {};
       const client = request.client_ip || request.remote_ip || '-';
       const method = request.method || '-';
-      const target = `${request.host || fields.route_host || ''}${request.uri || ''}` || '-';
+      const target = `${request.host || fields.route_host || ''}${String(request.uri || '').split(/[?#]/, 1)[0]}` || '-';
       const protocol = String(fields.listener_protocol || '').toUpperCase();
       const endpoint = `${protocol || '?'}:${fields.listener_port || '?'}`;
       const listener = fields.listener_name ? `${fields.listener_name} (${endpoint})` : endpoint;
@@ -2187,7 +2550,20 @@ document.addEventListener('alpine:init', () => {
     },
 
     logFields(fields) {
-      return fields && Object.keys(fields).length ? JSON.stringify(fields, null, 2) : '';
+      if (!fields) return '';
+      // Caddy fields may contain arbitrary headers, bodies, and query credentials.
+      const summary = {};
+      for (const key of visibleLogFields) {
+        if (['string', 'number', 'boolean'].includes(typeof fields[key])) summary[key] = fields[key];
+      }
+      if (fields.request) {
+        const request = {};
+        for (const key of ['client_ip', 'remote_ip', 'method', 'host', 'proto', 'uri']) {
+          if (typeof fields.request[key] === 'string') request[key] = key === 'uri' ? fields.request[key].split(/[?#]/, 1)[0] : fields.request[key];
+        }
+        if (Object.keys(request).length) summary.request = request;
+      }
+      return Object.keys(summary).length ? JSON.stringify(summary, null, 2) : '';
     },
 
     certificateName(certificate) {
@@ -2204,20 +2580,93 @@ document.addEventListener('alpine:init', () => {
       return this.backendPools().find((candidate) => candidate.id === id)?.name || id || '-';
     },
 
+    servingHealth() {
+      const runtime = this.status?.runtime;
+      return runtime && Object.hasOwn(runtime, 'routeHealth') ? runtime.routeHealth : this.lastReconcile().routeHealth;
+    },
+
     routingRuleHealth(rule) {
-      if (this.routingChangesPending()) return { text: this.t('status.pendingApply'), className: 'warn', detail: '' };
-      const route = this.routes().find((candidate) => candidate.id === rule.id);
-      return route ? this.routeHealth(route) : { text: this.t('status.unknown'), className: '', detail: '' };
+      const probes = this.servingHealth();
+      const health = probes?.find((item) => item.routeId === rule.id);
+      if (health) return {
+        text: this.t(health.healthy ? 'status.healthy' : 'status.unhealthy'), className: health.healthy ? 'ok' : 'error',
+        detail: health.error || '', checkedAt: health.checkedAt
+      };
+      const state = this.status?.routing?.ruleStates?.[rule.id];
+      return { text: this.t(probes !== null && (state === 'added' || (!rule.enabled && state === 'unchanged')) ? 'routes.notServing' : 'status.unknown'), className: '', detail: '' };
+    },
+
+    routingRuleDraft(rule) {
+      const state = this.status?.routing?.ruleStates?.[rule.id];
+      if (state === 'added' || state === 'changed') return { text: this.t('changes.' + state), className: 'warn' };
+      return { text: this.t(state === 'unchanged' ? 'routes.unchanged' : 'status.unknown'), className: '' };
+    },
+
+    ruleEndpoint(rule) {
+      const listener = this.listeners().find((item) => item.id === rule.listenerId);
+      if (!listener) return rule.name || rule.id;
+      const port = Number(listener.port);
+      const standard = port === (listener.protocol === 'https' ? 443 : 80);
+      return listener.hostname + (standard ? '' : ':' + port) + (rule.pathPrefix || '/');
+    },
+
+    ruleUpstreams(rule) {
+      const pool = this.backendPools().find((item) => item.id === rule.backendPoolId);
+      return (pool?.targets || []).map((target) => (rule.backendProtocol || 'http') + '://' + formatBackendTarget({ ...target, port: target.port || rule.backendPort }));
+    },
+
+    sampleTime(time) {
+      return this.isUnsetTime(time) ? this.t('status.unknown') : this.formatDate(time);
+    },
+
+    healthSampleTime() {
+      return (this.servingHealth() || []).reduce((latest, item) =>
+        !this.isUnsetTime(item.checkedAt) && (!latest || Date.parse(item.checkedAt) > Date.parse(latest)) ? item.checkedAt : latest, '');
+    },
+
+    revisionPair(routing = this.status?.routing) {
+      const unknown = this.t('status.unknown');
+      return this.format('runtime.revisionPair', { desired: routing?.desiredRevision ?? unknown, applied: routing?.appliedRevision ?? unknown });
+    },
+
+    runtimeReadyText() {
+      const runtime = this.status?.runtime;
+      if (runtime?.unconfirmed) return this.t('runtime.unconfirmed');
+      return this.t(runtime?.ready == null ? 'status.unknown' : runtime.ready ? 'runtime.ready' : 'runtime.notReady');
+    },
+
+    confirmedText() {
+      const runtime = this.status?.runtime;
+      return this.format('runtime.confirmed', { revision: runtime?.confirmedRevision ?? this.t('status.unknown'), time: this.sampleTime(runtime?.confirmedAt) });
     },
 
     dashboardActions() {
       if (!this.status) return [];
       const actions = [];
       const reconcile = this.lastReconcile();
-      if (!this.isUnsetTime(reconcile.finishedAt) && (reconcile.error || reconcile.azure?.error || !reconcile.caddyLoaded)) {
-        actions.push({ text: this.t('dashboard.reconcileIssue'), label: this.t('actions.retryReconcile'), command: 'reconcile', tone: 'warn' });
+      const runtime = this.status.runtime || {};
+      if (runtime.unconfirmed) {
+        actions.push({ text: this.t('dashboard.unconfirmed'), time: reconcile.finishedAt, label: this.t('actions.retryReconcile'), command: 'retry', tone: 'warn' });
+      } else if (!this.isUnsetTime(reconcile.finishedAt) && (reconcile.error || reconcile.azure?.error || !reconcile.caddyLoaded)) {
+        const partial = reconcile.caddyLoaded && reconcile.committed !== false && Boolean(reconcile.azure?.error);
+        actions.push({ text: this.t(partial ? 'dashboard.cloudIssue' : 'dashboard.reconcileIssue'), time: reconcile.finishedAt,
+          label: this.t('actions.retryReconcile'), command: 'retry', tone: 'warn' });
       }
-      if (this.routes().length === 0) {
+      const unhealthy = (this.servingHealth() || []).filter((item) => !item.healthy);
+      if (unhealthy.length) {
+        actions.push({ text: this.format('dashboard.upstreamIssue', { count: unhealthy.length, hosts: unhealthy.map((item) => item.host || item.routeId).join(', ') }),
+          time: this.healthSampleTime(), label: this.t('nav.logs'), view: 'logs', tone: 'warn' });
+      }
+      for (const certificate of runtime.certificateAlerts || []) {
+        actions.push({ text: this.format('dashboard.certIssue', { subjects: certificate.subjects.join(', '), state: this.certificateState(certificate).text,
+          time: this.sampleTime(certificate.notAfter) }), time: runtime.certificateScannedAt, label: this.t('nav.certificates'), view: 'certificates', tone: 'warn' });
+      }
+      if (runtime.certificateAlerts == null) {
+        actions.push({ text: this.t('dashboard.certUnknown'), time: runtime.certificateScannedAt, label: this.t('nav.certificates'), view: 'certificates' });
+      }
+      if (this.routingChangesPending()) {
+        actions.push({ text: this.t('dashboard.draft'), time: this.lastUpdated, label: this.reviewButtonText(), command: 'review' });
+      } else if (this.routingRules().length === 0) {
         actions.push({ text: this.t('dashboard.noRoutes'), label: this.t('actions.addRoute'), view: 'routes' });
       }
       const docker = this.status.docker || {};
@@ -2241,9 +2690,11 @@ document.addEventListener('alpine:init', () => {
       return actions;
     },
 
-    runDashboardAction(action) {
-      if (action.command === 'reconcile') {
-        this.reconcile();
+    runDashboardAction(action, opener) {
+      if (action.command === 'retry') {
+        return this.retryApplied();
+      } else if (action.command === 'review') {
+        return this.openReview('apply', opener);
       } else if (action.view) {
         if (action.view === 'routes') this.routeSection = 'routingRules';
         this.setActiveView(action.view);
@@ -2261,6 +2712,7 @@ document.addEventListener('alpine:init', () => {
     },
 
     caddyLoadedText() {
+      if (this.status?.runtime?.unconfirmed) return this.t('runtime.unconfirmed');
       const reconcile = this.lastReconcile();
       if (reconcile.caddyLoaded) return this.t('status.loaded');
       if (reconcile.error || !this.isUnsetTime(reconcile.finishedAt)) return this.t('status.failed');
@@ -2270,18 +2722,22 @@ document.addEventListener('alpine:init', () => {
     reconcileDetails() {
       const reconcile = this.lastReconcile();
       const azure = reconcile.azure || {};
+      const sampled = !this.isUnsetTime(reconcile.finishedAt);
+      const count = (value) => sampled && value != null ? value : this.t('status.unknown');
       return this.detailList({
         [this.t('details.started')]: this.formatDate(reconcile.startedAt),
         [this.t('details.finished')]: this.formatDate(reconcile.finishedAt),
-        [this.t('details.explicit')]: reconcile.explicitRoutes ?? 0,
-        [this.t('details.discovered')]: reconcile.discoveredRoutes ?? 0,
-        [this.t('details.applied')]: reconcile.appliedRoutes ?? 0,
-        [this.t('details.healthChecks')]: reconcile.healthChecks ?? 0,
-        [this.t('details.unhealthyRoutes')]: reconcile.unhealthyRoutes ?? 0,
-        [this.t('details.azureDns')]: azure.dnsRecords ?? 0,
-        [this.t('details.dnsDeleted')]: azure.dnsDeleted ?? 0,
-        [this.t('details.azureNsg')]: azure.nsgRules ?? 0,
-        [this.t('details.nsgDeleted')]: azure.nsgDeleted ?? 0,
+        [this.t('details.explicit')]: count(reconcile.explicitRoutes),
+        [this.t('details.discovered')]: count(reconcile.discoveredRoutes),
+        [this.t('details.applied')]: count(reconcile.appliedRoutes),
+        [this.t('details.healthChecks')]: count(reconcile.healthChecks),
+        [this.t('details.unhealthyRoutes')]: count(reconcile.unhealthyRoutes),
+        ...(this.status?.azure?.enabled ? {
+          [this.t('details.azureDns')]: count(azure.dnsRecords),
+          [this.t('details.dnsDeleted')]: count(azure.dnsDeleted),
+          [this.t('details.azureNsg')]: count(azure.nsgRules),
+          [this.t('details.nsgDeleted')]: count(azure.nsgDeleted)
+        } : {}),
         [this.t('details.error')]: reconcile.error || azure.error || this.t('status.none')
       });
     },
@@ -2338,15 +2794,6 @@ document.addEventListener('alpine:init', () => {
 
     detailList(items) {
       return Object.entries(items).map(([label, value]) => ({ label, value: String(value) }));
-    },
-
-    routeHealth(route) {
-      const health = (this.status?.lastReconcile?.routeHealth || []).find((item) => item.routeId === route.id) || null;
-      if (route.lastError) return { text: this.t('status.unhealthy'), className: 'warn', detail: route.lastError };
-      if (!health) return { text: this.t('status.unknown'), className: '', detail: '' };
-      return health.healthy
-        ? { text: this.t('status.healthy'), className: 'ok', detail: '' }
-        : { text: this.t('status.unhealthy'), className: 'warn', detail: health.error || '' };
     },
 
     tcpPorts(container) {
@@ -2460,7 +2907,7 @@ document.addEventListener('alpine:init', () => {
     },
 
     busy() {
-      return this.isRefreshing || this.isActing || this.logsLoading;
+      return this.isRefreshing || this.isActing || this.detailLoading || this.logsLoading;
     },
 
     showAlert(message) {
@@ -2469,7 +2916,6 @@ document.addEventListener('alpine:init', () => {
     },
 
     showNotice(message) {
-      this.alert = '';
       this.notice = message;
     },
 

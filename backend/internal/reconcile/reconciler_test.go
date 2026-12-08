@@ -58,7 +58,7 @@ func TestRuntimeInspectionHoldsConfigurationLock(t *testing.T) {
 		t.Fatal("configuration lock leaked")
 	}
 	controller.syncMu.Unlock()
-	controller.loader = testLoader{}
+	controller.loader = nil
 	if err := controller.WithRuntimeConfig(context.Background(), func([]byte) error { t.Fatal("unknown runtime accepted"); return nil }); err == nil {
 		t.Fatal("missing reader accepted")
 	}
@@ -68,7 +68,15 @@ func (testLoader) Load(context.Context, []byte) error {
 	return nil
 }
 
+func (testLoader) Config(context.Context) ([]byte, error) {
+	return []byte(`{}`), nil
+}
+
 type callbackLoader func() error
+
+func (callbackLoader) Config(context.Context) ([]byte, error) {
+	return []byte(`{"active":true}`), nil
+}
 
 func (loader callbackLoader) Load(context.Context, []byte) error {
 	return loader()
@@ -124,8 +132,8 @@ func TestApplyPersistenceFailureRestoresRuntime(t *testing.T) {
 	renderer := &captureRenderer{}
 	loads := 0
 	controller := New(Options{Store: store, Renderer: renderer, Loader: callbackLoader(func() error { loads++; return nil })})
-	result := controller.SyncWithCommit(context.Background(), nil, func(routes.Snapshot) error { return errors.New("disk unavailable") })
-	if result.Error == "" || result.CaddyLoaded || loads != 2 || len(renderer.routes) != 0 || !store.Pending() {
+	result := controller.SyncSnapshot(context.Background(), nil, store.DesiredSnapshot(), func(routes.Snapshot) error { return errors.New("disk unavailable") })
+	if result.Error == "" || result.CaddyLoaded || result.Committed || loads != 2 || !store.Pending() {
 		t.Fatalf("failed commit did not restore previous runtime: result=%+v loads=%d", result, loads)
 	}
 }
@@ -254,6 +262,7 @@ func (d *intermittentDiscoverer) Discover(context.Context) ([]model.ContainerSer
 }
 
 type serialLoader struct {
+	testLoader
 	entered chan struct{}
 	release chan struct{}
 	mu      sync.Mutex
@@ -319,22 +328,45 @@ func TestSyncRunsHealthChecksAndUpdatesRouteStatus(t *testing.T) {
 	if got := store.List()[0].LastError; got != "not ready" {
 		t.Fatalf("store LastError = %q", got)
 	}
+	route.Host = "draft.localhost"
+	if _, err := store.Replace(route); err != nil {
+		t.Fatal(err)
+	}
+	loads := 0
+	reconciler.loader = callbackLoader(func() error {
+		loads++
+		if loads == 1 {
+			return errors.New("draft load failed")
+		}
+		return nil
+	})
+	result = reconciler.Sync(context.Background())
+	serving := reconciler.RuntimeConfirmation()
+	if !store.Pending() || result.Committed || serving.Unconfirmed || len(serving.RouteHealth) != 1 ||
+		serving.RouteHealth[0].Host != "app.localhost" || serving.RouteHealth[0].Healthy {
+		t.Fatal("a failed draft hid the last known fault on the serving route")
+	}
 }
 
 func TestSyncIncludesManagementHostForAzureReconcile(t *testing.T) {
 	azureManager := &testAzureManager{}
+	store := routes.NewStore("")
+	if _, err := store.Add(model.RouteConfig{Host: "admin.example.com", Enabled: true, Upstreams: []model.UpstreamTarget{{URL: "http://shadow:80"}}}); err != nil {
+		t.Fatal(err)
+	}
 	reconciler := New(Options{
-		Config:       model.AppConfig{Control: model.ControlConfig{ManagementHost: "admin.example.com"}},
-		Store:        routes.NewStore(""),
-		Renderer:     testRenderer{},
-		Loader:       testLoader{},
-		AzureManager: azureManager,
+		Config:        model.AppConfig{Control: model.ControlConfig{ManagementHost: "admin.example.com"}},
+		Store:         store,
+		Renderer:      testRenderer{},
+		Loader:        testLoader{},
+		AzureManager:  azureManager,
+		HealthChecker: testHealthChecker{},
 	})
 	result := reconciler.Sync(context.Background())
 	if result.Error != "" {
 		t.Fatalf("Sync() error = %s", result.Error)
 	}
-	if len(azureManager.routes) != 1 {
+	if len(azureManager.routes) != 1 || result.HealthChecks != 0 || result.AppliedRoutes != 0 {
 		t.Fatalf("azure route count = %d, want 1", len(azureManager.routes))
 	}
 	route := azureManager.routes[0]

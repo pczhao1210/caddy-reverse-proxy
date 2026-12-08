@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -420,6 +421,12 @@ func mergeFile(path string, cfg *model.AppConfig) error {
 }
 
 func applyEnv(cfg *model.AppConfig) error {
+	if digest := os.Getenv("GATEWAY_IMAGE_DIGEST"); digest != "" {
+		if matched, _ := regexp.MatchString(`^sha256:[0-9a-f]{64}$`, digest); !matched {
+			return fmt.Errorf("GATEWAY_IMAGE_DIGEST must be an immutable sha256 digest")
+		}
+		cfg.ImageDigest = digest
+	}
 	if value := os.Getenv("GATEWAY_PROFILE"); value != "" {
 		cfg.Profile = model.DeploymentProfile(strings.ToLower(value))
 	}

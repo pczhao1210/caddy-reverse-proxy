@@ -10,33 +10,34 @@
   </head>
   <body x-data="gatewayApp" x-cloak>
     <div class="shell">
-      <aside class="sidebar">
+      <aside class="sidebar" :class="{ 'menu-open': menuOpen }" @keydown.escape="closeMenu(true)" @click.outside="closeMenu()">
         <div class="brand">
           <div class="brand-mark">CP</div>
           <div><strong>Caddy Proxy</strong><span x-text="t('app.productType')"></span></div>
+          <button type="button" class="menu-toggle ghost-button" x-ref="menuToggle" aria-controls="navigation-menu" :aria-expanded="menuOpen" @click="menuOpen = !menuOpen" x-text="t('actions.menu')"></button>
         </div>
-
-        <nav class="nav" :aria-label="t('nav.primary')">
-          <template x-for="item in visibleNavItems()" :key="item.view">
-            <button class="nav-item" :class="{ active: activeView === item.view }" :aria-current="activeView === item.view ? 'page' : null" type="button" @click="setActiveView(item.view)">
-              <span x-text="t(item.label)"></span>
-            </button>
-          </template>
-        </nav>
-
-        <div class="sidebar-footer">
-          <label class="language-select"><span x-text="t('language.label')"></span><select x-model="locale"><option value="en">English</option><option value="zh-CN">中文</option></select></label>
-          <button type="button" class="ghost-button danger" :disabled="busy()" @click="signOut()" x-text="t('actions.signOut')"></button>
+        <div id="navigation-menu" class="navigation-menu">
+          <nav class="nav" :aria-label="t('nav.primary')">
+            <template x-for="item in visibleNavItems()" :key="item.view">
+              <button class="nav-item" :class="{ active: activeView === item.view }" :disabled="rotatingToken" :aria-current="activeView === item.view ? 'page' : null" type="button" @click="setActiveView(item.view)">
+                <span x-text="t(item.label)"></span>
+              </button>
+            </template>
+          </nav>
+          <div class="sidebar-footer">
+            <label class="language-select"><span x-text="t('language.label')"></span><select x-model="locale"><option value="en">English</option><option value="zh-CN">中文</option></select></label>
+            <button type="button" class="ghost-button danger" @click="signOut()" x-text="t('actions.signOut')"></button>
+          </div>
         </div>
       </aside>
 
       <main class="main" :aria-busy="busy()">
         <header class="topbar">
-          <div class="topbar-copy"><h1 x-text="viewTitle()"></h1><p x-text="viewDescription()"></p></div>
+          <div class="topbar-copy"><h1 x-ref="pageHeading" tabindex="-1" x-text="viewTitle()"></h1><p x-text="viewDescription()"></p></div>
           <div class="topbar-actions">
             <span id="subtitle" class="update-meta" x-text="subtitle()"></span>
             <button type="button" class="secondary-button" :disabled="busy()" :title="t('actions.refreshTitle')" @click="refreshCurrentView()" x-text="t('actions.refresh')"></button>
-            <button type="button" class="primary-button" :class="{ pending: routingChangesPending() }" :disabled="busy()" :title="t('actions.applyTitle')" @click="reconcile()" x-text="applyButtonText()"></button>
+            <button type="button" class="primary-button pending" x-show="routingChangesPending()" :disabled="busy()" :title="t('actions.reviewTitle')" @click="openReview('apply', $el)" x-text="reviewButtonText()"></button>
           </div>
         </header>
 
@@ -44,87 +45,121 @@
         <section class="notice" x-show="notice" x-text="notice" role="status" aria-live="polite"></section>
 
         <section id="dashboard" class="view" x-show="activeView === 'dashboard'">
-          <div class="metric-grid" :class="{ 'three-columns': !discoveryVisible() }">
-            <div class="metric"><span x-text="t('metrics.profile')"></span><strong x-text="deploymentLabel()"></strong></div>
-            <div class="metric"><span x-text="t('metrics.routes')"></span><strong x-text="routes().length"></strong></div>
-            <div class="metric" x-show="discoveryVisible()"><span x-text="t('metrics.docker')"></span><strong x-text="dockerActiveText()"></strong></div>
-            <div class="metric"><span x-text="t('metrics.caddy')"></span><strong x-text="caddyLoadedText()"></strong></div>
+          <div class="metric-grid">
+            <div class="metric"><span x-text="t('runtime.version')"></span><strong x-text="status?.runtime?.buildVersion || t('status.unknown')"></strong><small><span x-text="t('runtime.commit')"></span>: <code x-text="status?.runtime?.buildCommit || t('status.unknown')"></code></small></div>
+            <div class="metric"><span x-text="t('metrics.caddy')"></span><strong x-text="runtimeReadyText()"></strong><small x-text="confirmedText()"></small></div>
+            <div class="metric"><span x-text="t('runtime.revisions')"></span><strong x-text="revisionPair()"></strong><small x-text="caddyLoadedText()"></small></div>
           </div>
           <div class="panel action-panel" x-show="dashboardActions().length">
             <div class="panel-header"><h2 x-text="t('sections.nextActions')"></h2></div>
-            <div class="action-list"><template x-for="action in dashboardActions()" :key="action.text"><div class="action-item" :class="action.tone || ''"><p x-text="action.text"></p><button class="secondary-button" type="button" :disabled="busy()" @click="runDashboardAction(action)" x-text="action.label"></button></div></template></div>
+            <div class="action-list"><template x-for="(action, index) in dashboardActions()" :key="index"><div class="action-item" :class="action.tone || ''"><div><p x-text="action.text"></p><small x-show="'time' in action" x-text="format('runtime.sampled', { time: sampleTime(action.time) })"></small></div><button class="secondary-button" type="button" :disabled="busy()" @click="runDashboardAction(action, $el)" x-text="action.label"></button></div></template></div>
           </div>
-          <div class="panel"><div class="panel-header"><h2 x-text="t('sections.recentReconcile')"></h2></div><dl class="details"><template x-for="detail in reconcileDetails()" :key="detail.label"><div class="detail-row"><dt x-text="detail.label"></dt><dd x-text="detail.value"></dd></div></template></dl></div>
+          <div class="panel dashboard-diagnostics">
+            <h2 x-text="t('dashboard.diagnostics')"></h2>
+            <dl class="details">
+              <dt x-text="t('runtime.digest')"></dt><dd><code x-text="status?.runtime?.imageDigest || t('status.unknown')"></code></dd>
+              <dt x-text="t('runtime.healthSample')"></dt><dd x-text="sampleTime(healthSampleTime())"></dd>
+              <dt x-text="t('runtime.certSample')"></dt><dd x-text="sampleTime(status?.runtime?.certificateScannedAt)"></dd>
+              <dt x-text="t('runtime.certAlerts')"></dt><dd x-text="status?.runtime?.certificateAlerts?.length ?? t('status.unknown')"></dd>
+            </dl>
+            <div class="form-actions"><button type="button" class="secondary-button" :disabled="busy() || !status" @click="retryApplied()" x-text="t('actions.retryReconcile')"></button><button type="button" class="secondary-button" x-show="canRollback()" :disabled="busy()" @click="openReview('rollback', $el)" x-text="t('changes.rollback')"></button></div>
+            <details><summary x-text="t('sections.recentReconcile')"></summary><dl class="details"><template x-for="detail in reconcileDetails()" :key="detail.label"><div class="detail-row"><dt x-text="detail.label"></dt><dd x-text="detail.value"></dd></div></template></dl></details>
+            <div class="table-actions"><template x-for="view in ['platform', 'certificates', 'logs']" :key="view"><button type="button" class="link-button" @click="setActiveView(view)" x-text="t('nav.' + view)"></button></template></div>
+          </div>
         </section>
 
         <section id="routes" class="view" x-show="activeView === 'routes'">
           <div class="resource-prerequisite route-pending" x-show="routingChangesPending()" x-cloak>
             <p x-text="t('routes.pendingApply')"></p>
-            <span class="pill warn" x-text="t('status.pendingApply')"></span>
           </div>
-          <nav class="resource-tabs" :aria-label="t('routes.resourceNavigation')" role="tablist">
-            <button type="button" role="tab" :aria-selected="routeSection === 'listeners'" :class="{ active: routeSection === 'listeners' }" @click="setRouteSection('listeners')"><span x-text="t('routes.listeners')"></span><span class="tab-count" x-text="listeners().length"></span></button>
-            <button type="button" role="tab" :aria-selected="routeSection === 'backendPools'" :class="{ active: routeSection === 'backendPools' }" @click="setRouteSection('backendPools')"><span x-text="t('routes.backendPools')"></span><span class="tab-count" x-text="backendPools().length"></span></button>
-            <button type="button" role="tab" :aria-selected="routeSection === 'routingRules'" :class="{ active: routeSection === 'routingRules' }" @click="setRouteSection('routingRules')"><span x-text="t('routes.routingRules')"></span><span class="tab-count" x-text="routingRules().length"></span></button>
+          <nav class="resource-tabs" :aria-label="t('routes.resourceNavigation')" role="tablist" @keydown="routeTabKey($event)">
+            <button id="listeners-tab" type="button" role="tab" aria-controls="listeners-list" :tabindex="routeSection === 'listeners' ? 0 : -1" :aria-selected="routeSection === 'listeners'" :class="{ active: routeSection === 'listeners' }" @click="setRouteSection('listeners')"><span x-text="t('routes.listeners')"></span><span class="tab-count" x-text="listeners().length"></span></button>
+            <button id="backendPools-tab" type="button" role="tab" aria-controls="backendPools-list" :tabindex="routeSection === 'backendPools' ? 0 : -1" :aria-selected="routeSection === 'backendPools'" :class="{ active: routeSection === 'backendPools' }" @click="setRouteSection('backendPools')"><span x-text="t('routes.backendPools')"></span><span class="tab-count" x-text="backendPools().length"></span></button>
+            <button id="routingRules-tab" type="button" role="tab" aria-controls="routingRules-list" :tabindex="routeSection === 'routingRules' ? 0 : -1" :aria-selected="routeSection === 'routingRules'" :class="{ active: routeSection === 'routingRules' }" @click="setRouteSection('routingRules')"><span x-text="t('routes.routingRules')"></span><span class="tab-count" x-text="routingRules().length"></span></button>
           </nav>
 
-          <div class="split" x-show="routeSection === 'listeners'">
+          <div id="listeners-list" role="tabpanel" aria-labelledby="listeners-tab" x-show="routeSection === 'listeners'">
             <div class="panel">
-              <div class="panel-header"><h2 x-text="t('sections.listeners')"></h2></div>
+              <div class="panel-header"><h2 x-text="t('sections.listeners')"></h2><button class="secondary-button" type="button" x-ref="listenersAdd" :disabled="busy()" @click="openEditor('listeners', $el)" x-text="t('actions.addListener')"></button></div>
               <div class="table-wrap"><table><thead><tr><th x-text="t('tables.name')"></th><th x-text="t('tables.hostname')"></th><th x-text="t('tables.protocol')"></th><th x-text="t('tables.port')"></th><th x-text="t('tables.actions')"></th></tr></thead><tbody>
                 <template x-for="listener in listeners()" :key="listener.id">
-                  <tr><td :data-label="t('tables.name')" x-text="listener.name"></td><td :data-label="t('tables.hostname')" x-text="listener.hostname"></td><td :data-label="t('tables.protocol')"><span class="pill" :class="listener.protocol === 'https' ? 'ok' : ''" x-text="listener.protocol.toUpperCase()"></span></td><td :data-label="t('tables.port')" x-text="listener.port"></td><td :data-label="t('tables.actions')"><div class="table-actions"><button class="link-button" type="button" :disabled="busy()" @click="beginEditListener(listener)" x-text="t('actions.edit')"></button><button class="link-button danger" type="button" :disabled="busy()" @click="requestDeleteResource('listener', listener)" x-text="t('actions.delete')"></button></div></td></tr>
+                  <tr><td :data-label="t('tables.name')" x-text="listener.name"></td><td :data-label="t('tables.hostname')" x-text="listener.hostname"></td><td :data-label="t('tables.protocol')"><span class="pill" :class="listener.protocol === 'https' ? 'ok' : ''" x-text="listener.protocol.toUpperCase()"></span></td><td :data-label="t('tables.port')" x-text="listener.port"></td><td :data-label="t('tables.actions')"><div class="table-actions"><button class="link-button" type="button" :disabled="busy()" @click="beginEditListener(listener, $el)" x-text="t('actions.edit')"></button><button class="link-button danger" type="button" :disabled="busy()" @click="requestDeleteResource('listener', listener)" x-text="t('actions.delete')"></button></div></td></tr>
                 </template>
                 <tr class="table-message" x-show="listeners().length === 0"><td colspan="5" x-text="t('empty.noListeners')"></td></tr>
               </tbody></table></div>
             </div>
-            <form class="panel form-panel" @submit.prevent="saveListener()">
+            <dialog x-ref="listenersEditor" class="editor-dialog" aria-labelledby="listener-form-heading" @cancel.prevent="closeEditor()">
+            <form class="form-panel" @submit.prevent="saveListener()">
               <div class="panel-header"><h2 id="listener-form-heading" x-text="editingListenerId ? t('sections.editListener') : t('sections.addListener')"></h2><span class="pill warn" x-show="editingListenerId" x-text="t('status.editing')"></span></div>
+              <p class="dialog-error" role="alert" x-show="alert" x-text="alert"></p>
               <label><span x-text="t('forms.name')"></span><input x-model.trim="listenerForm.name" placeholder="Public HTTPS" required></label>
               <label><span x-text="t('forms.hostname')"></span><input x-model.trim="listenerForm.hostname" placeholder="app.example.com" required></label>
               <label><span x-text="t('forms.protocol')"></span><select x-model="listenerForm.protocol" @change="onListenerProtocolChanged()"><option value="http">HTTP</option><option value="https">HTTPS</option></select></label>
               <label><span x-text="t('forms.port')"></span><input type="number" min="1" max="65535" x-model.number="listenerForm.port" required></label>
               <p class="form-note" x-text="listenerPortHint()"></p>
-              <div class="form-actions"><button class="primary-button" type="submit" :disabled="busy()" x-text="editingListenerId ? t('actions.saveChanges') : t('actions.add')"></button><button class="secondary-button" x-show="editingListenerId" type="button" :disabled="busy()" @click="resetListenerForm()" x-text="t('actions.cancelEdit')"></button></div>
-            </form>
+              <div class="form-actions"><button class="primary-button" type="submit" :disabled="busy()" x-text="t('actions.saveDraft')"></button><button class="secondary-button" type="button" :disabled="busy()" @click="closeEditor()" x-text="t('actions.cancel')"></button></div>
+            </form></dialog>
           </div>
 
-          <div class="split" x-show="routeSection === 'backendPools'">
+          <div id="backendPools-list" role="tabpanel" aria-labelledby="backendPools-tab" x-show="routeSection === 'backendPools'">
             <div class="panel">
-              <div class="panel-header"><h2 x-text="t('sections.backendPools')"></h2></div>
+              <div class="panel-header"><h2 x-text="t('sections.backendPools')"></h2><button type="button" class="secondary-button" x-ref="backendPoolsAdd" :disabled="busy()" @click="openEditor('backendPools', $el)" x-text="t('actions.addBackendPool')"></button></div>
               <div class="table-wrap"><table><thead><tr><th x-text="t('tables.name')"></th><th x-text="t('tables.targets')"></th><th x-text="t('tables.actions')"></th></tr></thead><tbody>
                 <template x-for="pool in backendPools()" :key="pool.id">
-                  <tr><td :data-label="t('tables.name')" x-text="pool.name"></td><td :data-label="t('tables.targets')"><template x-for="target in pool.targets || []" :key="backendTargetLabel(target)"><div x-text="backendTargetLabel(target)"></div></template></td><td :data-label="t('tables.actions')"><div class="table-actions"><button class="link-button" type="button" :disabled="busy()" @click="beginEditBackendPool(pool)" x-text="t('actions.edit')"></button><button class="link-button danger" type="button" :disabled="busy()" @click="requestDeleteResource('backendPool', pool)" x-text="t('actions.delete')"></button></div></td></tr>
+                  <tr><td :data-label="t('tables.name')" x-text="pool.name"></td><td :data-label="t('tables.targets')"><template x-for="target in pool.targets || []" :key="backendTargetLabel(target)"><div x-text="backendTargetLabel(target)"></div></template></td><td :data-label="t('tables.actions')"><div class="table-actions"><button class="link-button" type="button" :disabled="busy()" @click="beginEditBackendPool(pool, $el)" x-text="t('actions.edit')"></button><button class="link-button danger" type="button" :disabled="busy()" @click="requestDeleteResource('backendPool', pool)" x-text="t('actions.delete')"></button></div></td></tr>
                 </template>
                 <tr class="table-message" x-show="backendPools().length === 0"><td colspan="3" x-text="t('empty.noBackendPools')"></td></tr>
               </tbody></table></div>
             </div>
-            <form class="panel form-panel" @submit.prevent="saveBackendPool()">
+            <dialog x-ref="backendPoolsEditor" class="editor-dialog" aria-labelledby="backend-pool-form-heading" @cancel.prevent="closeEditor()">
+            <form class="form-panel" @submit.prevent="saveBackendPool()">
               <div class="panel-header"><h2 id="backend-pool-form-heading" x-text="editingBackendPoolId ? t('sections.editBackendPool') : t('sections.addBackendPool')"></h2><span class="pill warn" x-show="editingBackendPoolId" x-text="t('status.editing')"></span></div>
+              <p class="dialog-error" role="alert" x-show="alert" x-text="alert"></p>
               <label><span x-text="t('forms.name')"></span><input x-model.trim="backendPoolForm.name" placeholder="Application pool" required></label>
               <label><span x-text="t('forms.targets')"></span><textarea x-model="backendPoolForm.targetsText" rows="6" placeholder="10.0.0.4&#10;app.internal" required></textarea></label>
               <p class="form-note" x-text="t('forms.targetsHint')"></p>
-              <div class="form-actions"><button class="primary-button" type="submit" :disabled="busy()" x-text="editingBackendPoolId ? t('actions.saveChanges') : t('actions.add')"></button><button class="secondary-button" x-show="editingBackendPoolId" type="button" :disabled="busy()" @click="resetBackendPoolForm()" x-text="t('actions.cancelEdit')"></button></div>
-            </form>
+              <div class="form-actions"><button class="primary-button" type="submit" :disabled="busy()" x-text="t('actions.saveDraft')"></button><button class="secondary-button" type="button" :disabled="busy()" @click="closeEditor()" x-text="t('actions.cancel')"></button></div>
+            </form></dialog>
           </div>
 
-          <div x-show="routeSection === 'routingRules'">
+          <div id="routingRules-list" role="tabpanel" aria-labelledby="routingRules-tab" x-show="routeSection === 'routingRules'">
             <div class="resource-prerequisite" x-show="listeners().length === 0 || backendPools().length === 0">
               <p x-text="t('routes.prerequisites')"></p>
-              <div class="form-actions"><button class="secondary-button small" type="button" x-show="listeners().length === 0" @click="setRouteSection('listeners')" x-text="t('actions.addListener')"></button><button class="secondary-button small" type="button" x-show="backendPools().length === 0" @click="setRouteSection('backendPools')" x-text="t('actions.addBackendPool')"></button></div>
+              <div class="form-actions"><button class="secondary-button small" type="button" x-show="listeners().length === 0" @click="setRouteSection('listeners'); openEditor('listeners')" x-text="t('actions.addListener')"></button><button class="secondary-button small" type="button" x-show="backendPools().length === 0" @click="setRouteSection('backendPools'); openEditor('backendPools')" x-text="t('actions.addBackendPool')"></button></div>
             </div>
             <div class="routing-rules-layout">
               <div class="panel">
-                <div class="panel-header"><h2 x-text="t('sections.routingRules')"></h2></div>
-                <div class="table-wrap"><table><thead><tr><th x-text="t('tables.name')"></th><th x-text="t('tables.listener')"></th><th x-text="t('tables.backendPool')"></th><th x-text="t('tables.backend')"></th><th x-text="t('tables.path')"></th><th x-text="t('tables.exposure')"></th><th x-text="t('tables.health')"></th><th x-text="t('tables.actions')"></th></tr></thead><tbody>
+                <div class="panel-header"><h2 x-text="t('sections.routingRules')"></h2><button class="secondary-button" x-ref="routingRulesAdd" type="button" :disabled="busy() || !listeners().length || !backendPools().length" @click="openEditor('routingRules', $el)" x-text="t('actions.addRoute')"></button></div>
+                <div class="rule-list">
                   <template x-for="rule in routingRules()" :key="rule.id">
-                    <tr><td :data-label="t('tables.name')"><div x-text="rule.name"></div><span class="pill" :class="rule.enabled ? 'ok' : 'warn'" x-text="rule.enabled ? t('status.active') : t('status.disabled')"></span></td><td :data-label="t('tables.listener')" x-text="listenerLabel(rule.listenerId)"></td><td :data-label="t('tables.backendPool')" x-text="backendPoolLabel(rule.backendPoolId)"></td><td :data-label="t('tables.backend')" x-text="rule.backendProtocol.toUpperCase() + ' : ' + rule.backendPort"></td><td :data-label="t('tables.path')" x-text="rule.pathPrefix || '/'"></td><td :data-label="t('tables.exposure')"><span class="pill" :class="exposureClass(rule.exposure)" x-text="exposureLabel(rule.exposure)"></span></td><td :data-label="t('tables.health')"><span class="pill" :class="routingRuleHealth(rule).className" x-text="routingRuleHealth(rule).text"></span><small class="table-detail" x-show="routingRuleHealth(rule).detail" x-text="routingRuleHealth(rule).detail"></small></td><td :data-label="t('tables.actions')"><div class="table-actions"><button class="link-button" type="button" :disabled="busy()" @click="beginEditRoutingRule(rule)" x-text="t('actions.edit')"></button><button class="link-button danger" type="button" :disabled="busy()" @click="requestDeleteResource('routingRule', rule)" x-text="t('actions.delete')"></button></div></td></tr>
+                    <details class="rule-card">
+                      <summary class="rule-summary">
+                        <span class="rule-destination"><small x-text="t('tables.host')"></small><strong x-text="ruleEndpoint(rule)"></strong></span>
+                        <span class="rule-upstream"><small x-text="t('tables.upstream')"></small><span x-text="ruleUpstreams(rule)[0] || backendPoolLabel(rule.backendPoolId)"></span></span>
+                        <span><small x-text="t('routes.live')"></small><span class="pill" :class="routingRuleHealth(rule).className" x-text="routingRuleHealth(rule).text"></span></span>
+                        <span><small x-text="t('routes.draft')"></small><span class="pill" :class="routingRuleDraft(rule).className" x-text="routingRuleDraft(rule).text"></span></span>
+                      </summary>
+                      <div class="rule-details">
+                        <dl class="details">
+                          <dt x-text="t('tables.name')"></dt><dd x-text="rule.name"></dd>
+                          <dt x-text="t('tables.listener')"></dt><dd x-text="listenerLabel(rule.listenerId)"></dd>
+                          <dt x-text="t('tables.backendPool')"></dt><dd x-text="backendPoolLabel(rule.backendPoolId)"></dd>
+                          <dt x-text="t('tables.upstream')"></dt><dd x-text="ruleUpstreams(rule).join(', ') || '—'"></dd>
+                          <dt x-text="t('tables.exposure')"></dt><dd x-text="exposureLabel(rule.exposure)"></dd>
+                          <dt x-text="t('forms.enabled')"></dt><dd x-text="yesNo(rule.enabled)"></dd>
+                          <dt x-text="t('routes.live')"></dt><dd><span x-text="format('routes.sampled', { time: sampleTime(routingRuleHealth(rule).checkedAt) })"></span><small class="table-detail" x-show="routingRuleHealth(rule).detail" x-text="routingRuleHealth(rule).detail"></small></dd>
+                        </dl>
+                        <div class="table-actions"><button class="link-button" type="button" :disabled="busy()" @click="beginEditRoutingRule(rule, $el)" x-text="t('actions.edit')"></button><button class="link-button danger" type="button" :disabled="busy()" @click="requestDeleteResource('routingRule', rule)" x-text="t('actions.delete')"></button></div>
+                      </div>
+                    </details>
                   </template>
-                  <tr class="table-message" x-show="routingRules().length === 0"><td colspan="8" x-text="t('empty.noRoutingRules')"></td></tr>
-                </tbody></table></div>
+                  <p x-show="routingRules().length === 0" x-text="t('empty.noRoutingRules')"></p>
+                </div>
               </div>
-              <form class="panel form-panel routing-rule-form" @submit.prevent="saveRoutingRule()">
+              <dialog x-ref="routingRulesEditor" class="editor-dialog rule-editor" aria-labelledby="routing-rule-form-heading" @cancel.prevent="closeEditor()">
+              <form class="form-panel routing-rule-form" @submit.prevent="saveRoutingRule()">
                 <div class="panel-header"><h2 id="routing-rule-form-heading" x-text="editingRoutingRuleId ? t('sections.editRoutingRule') : t('sections.addRoutingRule')"></h2><span class="pill warn" x-show="editingRoutingRuleId" x-text="t('status.editing')"></span></div>
+                <p class="dialog-error" role="alert" x-show="alert" x-text="alert"></p>
                 <label><span x-text="t('forms.name')"></span><input x-model.trim="routingRuleForm.name" placeholder="Application route" required></label>
                 <label><span x-text="t('forms.listener')"></span><select x-model="routingRuleForm.listenerId" required><option value="" x-text="t('forms.selectListener')"></option><template x-for="listener in listeners()" :key="listener.id"><option :value="listener.id" x-text="listenerLabel(listener.id)"></option></template></select></label>
                 <label><span x-text="t('forms.backendPool')"></span><select x-model="routingRuleForm.backendPoolId" required><option value="" x-text="t('forms.selectBackendPool')"></option><template x-for="pool in backendPools()" :key="pool.id"><option :value="pool.id" x-text="pool.name"></option></template></select></label>
@@ -136,9 +171,9 @@
                 <label><span x-text="t('forms.exposure')"></span><select x-model="routingRuleForm.exposure"><option value="public" x-text="t('exposure.public')"></option><option value="protected" x-text="t('exposure.protected')"></option><option value="internal" x-text="t('exposure.internal')"></option></select><small class="field-note" x-text="exposureHint()"></small></label>
                 <div class="routing-rule-footer">
                   <label class="check"><input type="checkbox" x-model="routingRuleForm.enabled"> <span x-text="t('forms.enabled')"></span></label>
-                  <div class="form-actions"><button class="primary-button" type="submit" :disabled="busy() || !canSaveRoutingRule()" x-text="editingRoutingRuleId ? t('actions.saveChanges') : t('actions.add')"></button><button class="secondary-button" x-show="editingRoutingRuleId" type="button" :disabled="busy()" @click="resetRoutingRuleForm()" x-text="t('actions.cancelEdit')"></button></div>
+                  <div class="form-actions"><button class="primary-button" type="submit" :disabled="busy() || !canSaveRoutingRule()" x-text="t('actions.saveDraft')"></button><button class="secondary-button" type="button" :disabled="busy()" @click="closeEditor()" x-text="t('actions.cancel')"></button></div>
                 </div>
-              </form>
+              </form></dialog>
             </div>
           </div>
         </section>
@@ -152,7 +187,8 @@
               <template x-for="container in containers" :key="container.id">
                 <tr><td :data-label="t('tables.container')" x-text="container.name"></td><td :data-label="t('tables.image')" x-text="container.image"></td><td :data-label="t('tables.status')" x-text="containerStatusText(container)"></td><td :data-label="t('tables.ports')" x-text="portsText(container)"></td><td :data-label="t('tables.bind')"><p class="bind-hint route-warning warn-text" x-show="container.routeWarning" x-text="translateBackendText(container.routeWarning)"></p><div x-show="tcpPorts(container).length === 0" class="muted" x-text="t('status.noTcpPort')"></div><div x-show="tcpPorts(container).length > 0" class="bind-panel"><div class="bind-controls"><span class="pill" :class="container.routeHint ? 'ok' : 'warn'" x-text="container.routeHint?.host || t('status.manual')"></span><input x-model="bindForms[container.id].host" :aria-label="t('aria.routeHost')"><select x-model.number="bindForms[container.id].port" :aria-label="t('aria.upstreamPort')" @change="onBindPortChanged(container)"><option :value="0" x-text="t('status.selectPort')"></option><template x-for="port in tcpPorts(container)" :key="port.privatePort + '-' + port.type"><option :value="port.privatePort" x-text="port.privatePort + '/' + port.type"></option></template></select><select x-model="bindForms[container.id].scheme" :aria-label="t('forms.upstreamScheme')"><option value="http">HTTP</option><option value="https">HTTPS</option></select><select x-model="bindForms[container.id].exposure" :aria-label="t('aria.exposure')"><option value="public" x-text="t('exposure.public')"></option><option value="protected" x-text="t('exposure.protected')"></option><option value="internal" x-text="t('exposure.internal')"></option></select><label class="mini-check"><input type="checkbox" x-model="bindForms[container.id].https"> <span x-text="t('forms.https')"></span></label><button class="primary-button small" type="button" :disabled="busy() || !canBindContainer(container)" @click="bindContainer(container)" x-text="t('actions.bind')"></button></div><p class="bind-hint muted" x-show="bindHint(container)" x-text="bindHint(container)"></p><div class="bind-actions" x-show="canUseSuggestedRoute(container)"><button class="secondary-button small" type="button" :disabled="busy()" @click="useSuggestedRoute(container)" x-text="t('actions.useSuggestedRoute')"></button></div></div></td></tr>
               </template>
-              <tr class="table-message" x-show="!discoveryWarning && containers.length === 0"><td colspan="5" x-text="t('empty.noContainers')"></td></tr>
+              <tr class="table-message" x-show="detailLoading && !discoveryLoaded"><td colspan="5" x-text="t('app.loading')"></td></tr>
+              <tr class="table-message" x-show="discoveryLoaded && !discoveryWarning && containers.length === 0"><td colspan="5" x-text="t('empty.noContainers')"></td></tr>
             </tbody></table></div>
           </div>
         </section>
@@ -193,6 +229,7 @@
               <label><span x-text="t('forms.deploymentMode')"></span><select x-model="systemForm.deploymentMode"><option value="container-socket" x-text="t('deployment.containerSocket')"></option><option value="azure-vm" x-text="t('deployment.azureVM')"></option></select></label>
               <p class="form-note"><strong x-text="activeDeploymentText()"></strong></p>
               <p class="form-note" x-text="t('settings.deploymentNote')"></p>
+              <p class="form-note" x-text="t('settings.activation')"></p>
               <label><span class="field-heading"><span x-text="t('forms.adminTokenNew')"></span><span class="pill ok" x-show="settings?.adminTokenConfigured" x-text="t('certificate.secretConfigured')"></span></span><input type="password" autocomplete="new-password" minlength="32" maxlength="512" pattern="[A-Za-z0-9._~\-]{32,512}" :title="t('forms.adminTokenPolicy')" x-model="systemForm.adminToken"><small class="field-note" x-text="t('forms.adminTokenPolicy')"></small><small class="field-note" x-text="t('forms.adminTokenHint')"></small></label>
             </div>
             <div class="panel form-panel" @input="markSystemDirty()" @change="markSystemDirty()">
@@ -264,35 +301,10 @@
 
         <section id="certificates" class="view" x-show="activeView === 'certificates'">
           <div class="certificate-layout">
-            <form class="panel form-panel certificate-panel" @submit.prevent="saveCertificate()" @input="markCertificateDirty()" @change="markCertificateDirty()">
-              <div class="panel-header"><h2 x-text="t('sections.certificatePolicy')"></h2><span class="pill" x-text="certificateForm.runtimeOnly ? t('status.runtimeOnly') : t('status.persisted')"></span></div>
-              <label><span x-text="t('forms.certificateIssuer')"></span><select x-model="certificateForm.issuer" @change="normalizeCertificateIssuerForm()"><option value="letsencrypt" x-text="t('certificate.letsencrypt')"></option><option value="zerossl" x-text="t('certificate.zerossl')"></option><option value="custom" x-text="t('certificate.custom')"></option></select></label>
-              <label><span x-text="t('forms.certificateEmail')"></span><input type="email" x-model.trim="certificateForm.email" placeholder="ops@example.com"></label>
-              <label x-show="certificateForm.issuer === 'custom'" x-cloak><span x-text="t('forms.caDirectory')"></span><input x-model.trim="certificateForm.caDirectory" placeholder="https://acme.example.com/directory"></label>
-              <label class="check" x-show="certificateForm.issuer === 'letsencrypt'"><input type="checkbox" x-model="certificateForm.staging"> <span x-text="t('forms.certificateStaging')"></span></label>
-              <label><span x-text="t('forms.certificateSubjects')"></span><textarea x-model="certificateForm.subjectsText" rows="3" placeholder="*.example.com&#10;example.com"></textarea></label>
-              <label><span x-text="t('forms.renewalWindowRatio')"></span><select x-model.number="certificateForm.renewalWindowRatio"><option :value="1 / 3" x-text="t('certificate.renewalDefault')"></option><option :value="0.5" x-text="t('certificate.renewalEarlier')"></option><option :value="2 / 3" x-text="t('certificate.renewalEarliest')"></option></select><span class="field-note" x-text="t('forms.renewalWindowRatioHint')"></span></label>
-              <label><span x-text="t('forms.dnsProvider')"></span><select x-model="certificateForm.dnsProvider"><option value="" x-text="t('certificate.dnsNone')"></option><option value="azure" :disabled="certificateForm.issuer === 'zerossl'" x-text="t('certificate.dnsAzure')"></option></select></label>
-              <template x-if="certificateForm.dnsProvider === 'azure'"><div class="nested-fields">
-                <label><span x-text="t('forms.azureSubscriptionId')"></span><input x-model.trim="certificateForm.azureSubscriptionId" autocomplete="off" required></label>
-                <label><span x-text="t('forms.azureResourceGroup')"></span><input x-model.trim="certificateForm.azureResourceGroup" autocomplete="off" required></label>
-                <label><span x-text="t('forms.azureAuthentication')"></span><select x-model="certificateForm.azureAuthentication"><option value="managedidentity" x-text="t('certificate.managedIdentity')"></option><option value="appregistration" x-text="t('certificate.appRegistration')"></option></select></label>
-                <template x-if="certificateForm.azureAuthentication === 'appregistration'"><div class="nested-fields">
-                  <label><span x-text="t('forms.azureTenantId')"></span><input x-model.trim="certificateForm.azureTenantId" autocomplete="off" required></label>
-                  <label><span x-text="t('forms.azureClientId')"></span><input x-model.trim="certificateForm.azureClientId" autocomplete="off" required></label>
-                  <label><span class="field-heading"><span x-text="t('forms.azureClientSecret')"></span><span class="pill ok" x-show="certificateForm.clientSecretConfigured" x-text="t('certificate.secretConfigured')"></span></span><input type="password" x-model="certificateForm.azureClientSecret" autocomplete="new-password" :required="!certificateForm.clientSecretConfigured"></label>
-                </div></template>
-              </div></template>
-              <div class="form-actions"><button class="primary-button" type="submit" :disabled="busy() || configurationImportPending()" x-text="t('actions.saveAndApply')"></button></div>
-              <p class="form-note" x-text="t('certificates.policyNote')"></p>
-            </form>
-
             <aside class="panel certificate-status-panel">
-              <div class="panel-header"><h2 x-text="t('sections.issuedCertificates')"></h2><span class="pill" x-text="certificateRuntime.certificates.length"></span></div>
+              <div class="panel-header"><h2 x-text="t('sections.issuedCertificates')"></h2><span class="pill" x-text="certificateRuntime.available ? certificateRuntime.certificates.length : t('status.unknown')"></span></div>
               <div class="certificate-toolbar">
                 <button class="secondary-button small" type="button" :disabled="busy()" @click="refreshCertificateStatus()" x-text="t('actions.refreshCertificateStatus')"></button>
-                <button class="secondary-button small" type="button" :disabled="busy() || configurationImportPending() || Number(certificateForm.renewalWindowRatio) >= 0.5" :title="t('certificates.earlyRenewalTitle')" @click="enableEarlyRenewal()" x-text="t('actions.enableEarlyRenewal')"></button>
-                <button class="secondary-button small" type="button" :disabled="busy() || configurationImportPending()" @click="refreshCertificate()" x-text="t('actions.requestRefresh')"></button>
               </div>
 
               <dl class="certificate-runtime-meta" x-show="certificateRuntime.available" x-cloak>
@@ -301,7 +313,8 @@
                 <div x-show="certificateRuntime.policyKnown"><dt x-text="t('certificates.activeSubjects')"></dt><dd x-text="certificateRuntime.managedSubjects.join(', ') || '-'"></dd></div>
               </dl>
               <p class="certificate-message warn-text" x-show="certificateRuntime.available && !certificateRuntime.policyKnown" :title="certificateRuntime.policyError" x-text="t('certificates.policyUnknown')"></p>
-              <p class="certificate-message error-text" x-show="!certificateRuntime.available" x-text="certificateRuntime.error || t('certificates.runtimeUnavailable')"></p>
+              <p class="certificate-message muted" x-show="detailLoading && !certificateLoaded" x-text="t('app.loading')"></p>
+              <p class="certificate-message error-text" x-show="certificateLoaded && !certificateRuntime.available" x-text="certificateRuntime.error || t('certificates.runtimeUnavailable')"></p>
               <p class="certificate-message muted" x-show="certificateRuntime.available && certificateRuntime.certificates.length === 0" x-text="t('certificates.noCertificates')"></p>
 
               <div class="certificate-warnings" x-show="certificateRuntime.warnings.length > 0">
@@ -347,6 +360,35 @@
                 </template>
               </section>
             </aside>
+            <details class="panel certificate-policy">
+              <summary x-text="t('sections.certificatePolicy')"></summary>
+              <form class="form-panel" @submit.prevent="saveCertificate()" @input="markCertificateDirty()" @change="markCertificateDirty()">
+                <span class="pill" x-text="certificateForm.runtimeOnly ? t('status.runtimeOnly') : t('status.persisted')"></span>
+                <label><span x-text="t('forms.certificateIssuer')"></span><select x-model="certificateForm.issuer" @change="normalizeCertificateIssuerForm()"><option value="letsencrypt" x-text="t('certificate.letsencrypt')"></option><option value="zerossl" x-text="t('certificate.zerossl')"></option><option value="custom" x-text="t('certificate.custom')"></option></select></label>
+                <label><span x-text="t('forms.certificateEmail')"></span><input type="email" x-model.trim="certificateForm.email" placeholder="ops@example.com"></label>
+                <label x-show="certificateForm.issuer === 'custom'" x-cloak><span x-text="t('forms.caDirectory')"></span><input x-model.trim="certificateForm.caDirectory" placeholder="https://acme.example.com/directory"></label>
+                <label class="check" x-show="certificateForm.issuer === 'letsencrypt'"><input type="checkbox" x-model="certificateForm.staging"> <span x-text="t('forms.certificateStaging')"></span></label>
+                <label><span x-text="t('forms.certificateSubjects')"></span><textarea x-model="certificateForm.subjectsText" rows="3" placeholder="*.example.com&#10;example.com"></textarea></label>
+                <label><span x-text="t('forms.renewalWindowRatio')"></span><select x-model.number="certificateForm.renewalWindowRatio"><option :value="1 / 3" x-text="t('certificate.renewalDefault')"></option><option :value="0.5" x-text="t('certificate.renewalEarlier')"></option><option :value="2 / 3" x-text="t('certificate.renewalEarliest')"></option></select><span class="field-note" x-text="t('forms.renewalWindowRatioHint')"></span></label>
+                <label><span x-text="t('forms.dnsProvider')"></span><select x-model="certificateForm.dnsProvider"><option value="" x-text="t('certificate.dnsNone')"></option><option value="azure" :disabled="certificateForm.issuer === 'zerossl'" x-text="t('certificate.dnsAzure')"></option></select></label>
+                <template x-if="certificateForm.dnsProvider === 'azure'"><div class="nested-fields">
+                  <label><span x-text="t('forms.azureSubscriptionId')"></span><input x-model.trim="certificateForm.azureSubscriptionId" autocomplete="off" required></label>
+                  <label><span x-text="t('forms.azureResourceGroup')"></span><input x-model.trim="certificateForm.azureResourceGroup" autocomplete="off" required></label>
+                  <label><span x-text="t('forms.azureAuthentication')"></span><select x-model="certificateForm.azureAuthentication"><option value="managedidentity" x-text="t('certificate.managedIdentity')"></option><option value="appregistration" x-text="t('certificate.appRegistration')"></option></select></label>
+                  <template x-if="certificateForm.azureAuthentication === 'appregistration'"><div class="nested-fields">
+                    <label><span x-text="t('forms.azureTenantId')"></span><input x-model.trim="certificateForm.azureTenantId" autocomplete="off" required></label>
+                    <label><span x-text="t('forms.azureClientId')"></span><input x-model.trim="certificateForm.azureClientId" autocomplete="off" required></label>
+                    <label><span class="field-heading"><span x-text="t('forms.azureClientSecret')"></span><span class="pill ok" x-show="certificateForm.clientSecretConfigured" x-text="t('certificate.secretConfigured')"></span></span><input type="password" x-model="certificateForm.azureClientSecret" autocomplete="new-password" :required="!certificateForm.clientSecretConfigured"></label>
+                  </div></template>
+                </div></template>
+                <div class="form-actions"><button class="primary-button" type="submit" :disabled="busy() || !certificateLoaded || configurationImportPending()" x-text="t('actions.saveAndApply')"></button></div>
+                <p class="form-note" x-text="t('certificates.policyNote')"></p>
+                <div class="certificate-toolbar">
+                  <button class="secondary-button small" type="button" :disabled="busy() || !certificateLoaded || configurationImportPending() || Number(certificateForm.renewalWindowRatio) >= 0.5" :title="t('certificates.earlyRenewalTitle')" @click="enableEarlyRenewal()" x-text="t('actions.enableEarlyRenewal')"></button>
+                  <button class="secondary-button small" type="button" :disabled="busy() || !certificateLoaded || configurationImportPending()" @click="refreshCertificate()" x-text="t('actions.requestRefresh')"></button>
+                </div>
+              </form>
+            </details>
           </div>
         </section>
 
@@ -356,7 +398,7 @@
             <div class="logs-toolbar">
               <label><span x-text="t('forms.logLevel')"></span><select x-model="logLevel"><option value="all" x-text="t('logs.allLevels')"></option><option value="error">ERROR</option><option value="warn">WARN</option><option value="info">INFO</option><option value="debug">DEBUG</option></select></label>
               <label><span x-text="t('forms.logSource')"></span><select x-model="logSource"><option value="routing" x-text="t('logs.routingActivity')"></option><option value="all" x-text="t('logs.allSources')"></option><template x-for="source in logSources()" :key="source"><option :value="source" x-text="source"></option></template></select></label>
-              <label><span x-text="t('forms.logSearch')"></span><input type="search" x-model.debounce.150ms="logQuery" :placeholder="t('logs.searchPlaceholder')"></label>
+              <label><span x-text="t('forms.logSearch')"></span><input type="search" x-model="logQuery" :placeholder="t('logs.searchPlaceholder')"></label>
               <button class="secondary-button" type="button" :disabled="busy()" @click="refreshLogs()" x-text="t('actions.refreshLogs')"></button>
             </div>
             <p class="certificate-message muted" x-show="logsLoading && logEntries.length === 0" x-text="t('logs.loading')"></p>
@@ -385,10 +427,43 @@
     <dialog x-ref="loginDialog" class="login-dialog" aria-labelledby="login-title" @cancel.prevent>
       <form method="dialog" @submit.prevent="login()">
         <h2 id="login-title" x-text="t('auth.signIn')"></h2>
+        <p class="form-note" x-text="t('auth.memoryOnly')"></p>
         <label><span x-text="t('auth.adminToken')"></span><input x-model.trim="loginToken" @input="loginError = ''" type="password" autocomplete="current-password" required></label>
         <p class="dialog-error" x-show="loginError" x-text="loginError" role="alert" aria-live="assertive"></p>
         <button class="primary-button" type="submit" :disabled="isActing" x-text="t('actions.continue')"></button>
       </form>
+    </dialog>
+
+    <dialog x-ref="reviewDialog" class="review-dialog" aria-labelledby="review-title" @cancel.prevent="closeReview()">
+      <header class="panel-header"><h2 id="review-title" tabindex="-1" autofocus x-text="t(reviewMode === 'rollback' ? 'changes.rollback' : 'changes.apply')"></h2><button class="secondary-button" type="button" :disabled="reviewSubmitting" @click="closeReview()" x-text="t('actions.cancel')"></button></header>
+      <p class="form-note" x-text="t('changes.readOnly')"></p>
+      <p role="status" x-show="reviewLoading" x-text="t('changes.loading')"></p>
+      <div x-show="reviewError" class="review-error"><p class="dialog-error" role="alert" x-text="reviewError"></p><button class="secondary-button" x-ref="reloadPreview" type="button" :disabled="reviewLoading || reviewSubmitting" @click="loadReview()" x-text="t('changes.reload')"></button></div>
+      <template x-if="review"><div class="review-body">
+        <strong x-text="revisionPair(review)"></strong>
+        <div x-show="review.mode === 'rollback'"><strong x-text="format('changes.rollbackTarget', { revision: status?.routing?.appliedRevision === review.appliedRevision ? status?.routing?.previousRevision ?? t('status.unknown') : t('status.unknown') })"></strong><p x-text="t('changes.rollbackScope')"></p></div>
+        <p class="resource-prerequisite" x-show="review.importPending" x-text="t('changes.importScope')"></p>
+        <section><h3 x-text="t('changes.resources')"></h3>
+          <ul class="review-list"><template x-for="(change, index) in review.changes || []" :key="index"><li>
+            <span class="pill" x-text="t('changes.' + change.action)"></span>
+            <strong x-text="t('changes.' + change.kind)"></strong> · <span x-text="changeName(change)"></span>
+            <template x-if="['listener', 'pool', 'rule'].includes(change.kind)"><div>
+              <p x-show="change.before"><span x-text="t('changes.before')"></span>: <span x-text="change.before"></span></p>
+              <p x-show="change.after"><span x-text="t('changes.after')"></span>: <span x-text="change.after"></span></p>
+            </div></template>
+          </li></template></ul>
+          <p x-show="!review.changes?.length" x-text="t('status.none')"></p>
+        </section>
+        <section x-show="review.ignored?.length"><h3 x-text="t('changes.ignored')"></h3><ul><template x-for="(reason, index) in review.ignored || []" :key="index"><li x-text="reason"></li></template></ul></section>
+        <section><h3 x-text="t('changes.network')"></h3><dl class="details"><template x-for="impact in networkImpact()" :key="impact.label"><div class="detail-row"><dt x-text="impact.label"></dt><dd x-text="impact.value"></dd></div></template></dl><p x-show="!networkImpact().length" x-text="t('status.none')"></p></section>
+        <div class="form-actions" x-show="!discardRequested">
+          <button class="primary-button" type="button" :disabled="reviewSubmitting" @click="confirmReview()" x-text="t(review.mode === 'rollback' ? 'changes.confirmRollback' : 'changes.confirmApply')"></button>
+          <button class="secondary-button" type="button" x-show="review.mode === 'apply'" :disabled="reviewSubmitting" @click="askDiscard()" x-text="t('changes.discard')"></button>
+        </div>
+        <div x-show="discardRequested"><p x-text="t(review.importPending ? 'changes.discardImport' : 'changes.discardDraft')"></p>
+          <button class="danger-button" x-ref="confirmDiscard" type="button" :disabled="reviewSubmitting" @click="confirmReview(true)" x-text="t('changes.confirmDiscard')"></button>
+        </div>
+      </div></template>
     </dialog>
 
     <dialog x-ref="archiveCertificateDialog" class="confirm-dialog" aria-labelledby="archive-certificate-title" @cancel.prevent="cancelArchiveCertificate()">

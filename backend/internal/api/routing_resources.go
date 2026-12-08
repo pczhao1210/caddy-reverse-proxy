@@ -1,11 +1,20 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 
 	"github.com/aidockerfarm/gateway/internal/model"
 )
+
+func (s *Server) rejectManagementPort(w http.ResponseWriter, port int) bool {
+	if !s.configSnapshot().ManagementPort(port) {
+		return false
+	}
+	writeError(w, http.StatusBadRequest, fmt.Sprintf("listener port %d is reserved for gateway management", port))
+	return true
+}
 
 func (s *Server) handleListeners(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
@@ -13,7 +22,7 @@ func (s *Server) handleListeners(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"listeners": s.store.Listeners()})
 	case http.MethodPost:
 		var listener model.Listener
-		if !decodeJSONBody(w, r, &listener) {
+		if !decodeJSONBody(w, r, &listener) || s.rejectManagementPort(w, listener.Port) {
 			return
 		}
 		created, err := s.store.AddListener(listener)
@@ -38,7 +47,7 @@ func (s *Server) handleListenerByID(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPut:
 		var listener model.Listener
-		if !decodeJSONBody(w, r, &listener) {
+		if !decodeJSONBody(w, r, &listener) || s.rejectManagementPort(w, listener.Port) {
 			return
 		}
 		listener.ID = id

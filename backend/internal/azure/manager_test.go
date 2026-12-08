@@ -308,12 +308,15 @@ func TestNSGRulePropertiesDefaultsToSharedPublicRule(t *testing.T) {
 }
 
 func TestPublicNSGPortsIncludesCustomListenersAndACMEPorts(t *testing.T) {
-	ports := publicNSGPorts([]model.RouteConfig{
+	cfg := model.AppConfig{Control: model.ControlConfig{Listen: "[::1]:9091"}, Gateway: model.GatewayConfig{CaddyAdminEndpoint: "http://127.0.0.1:2019"}}
+	ports := publicNSGPorts(cfg, []model.RouteConfig{
 		{ListenerPort: 8443},
 		{ListenerPort: 8080},
+		{ListenerPort: 9091},
+		{ListenerPort: 2019},
 		{ListenerPort: 8443},
 	})
-	want := []int{80, 443, 8080, 8443}
+	want := []int{80, 443, 8443}
 	if len(ports) != len(want) {
 		t.Fatalf("publicNSGPorts() = %#v, want %#v", ports, want)
 	}
@@ -322,7 +325,7 @@ func TestPublicNSGPortsIncludesCustomListenersAndACMEPorts(t *testing.T) {
 			t.Fatalf("publicNSGPorts() = %#v, want %#v", ports, want)
 		}
 	}
-	if ports := publicNSGPorts(nil); ports != nil {
+	if ports := publicNSGPorts(cfg, nil); ports != nil {
 		t.Fatalf("publicNSGPorts(nil) = %#v, want nil", ports)
 	}
 }

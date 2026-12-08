@@ -85,6 +85,8 @@ suffix=$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')
 candidate="$repository:multiarch-$(date -u +%Y%m%d%H%M%S)-$suffix"
 printf 'Previous %s: %s\nCandidate: %s\n' "$target" "$previous" "$candidate"
 docker buildx build --builder "$builder" --platform linux/amd64,linux/arm64 \
+  --build-arg "GATEWAY_BUILD_VERSION=$(git -C "$root" describe --tags --always --dirty 2>/dev/null || printf devel)" \
+  --build-arg "GATEWAY_BUILD_COMMIT=$(git -C "$root" rev-parse --verify HEAD 2>/dev/null || printf unknown)" \
   --file "$root/backend/Dockerfile" --tag "$candidate" \
   --metadata-file "$work/build.json" --push "$root" || fail "Candidate build/push failed. Check the build output and registry login; target tag was not promoted."
 index=$(jq -er '."containerimage.digest"' "$work/build.json")

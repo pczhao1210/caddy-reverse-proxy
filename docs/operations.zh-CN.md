@@ -120,7 +120,7 @@ Host 网络模式可以代理上游，但权衡不同：
 | `make compose-prod-up` | 启动生产 VM 栈并等待就绪。 |
 | `make compose-prod-down` | 停止生产 VM 栈并保留数据卷。 |
 | `make azure-vm-deploy` | 交互创建并启动独立 Azure VM 网关。 |
-| `make test-e2e` | 使用 VM 示例栈测试 Caddy 路由。 |
+| `make test-e2e` | 构建一次性 Compose 项目，使用随机回环端口、临时状态，不挂 Docker socket。检查确认前不能命中、确认后能收到后端专属标记。请在获准的测试机上运行。 |
 | `make compose-down` | 停止 VM 示例栈。 |
 
 默认构建与推送目标为已发布的 Docker Hub 仓库：
@@ -186,7 +186,7 @@ Alpine 3.24.4 已是最新补丁版本，但按 digest 固定的镜像早于已�
 
 ### 不兼容变更与迁移
 
-- **管理员令牌策略。** 来自 `GATEWAY_ADMIN_TOKEN`、`GATEWAY_ADMIN_TOKENS`、JSON 配置、`settings.json`、Console 轮换和配置导入的每个令牌都必须为 32–512 个字符，且只能包含 `A-Z a-z 0-9 . _ ~ -`。protected 路由的自定义 Header 值使用相同字符集。令牌过短或含其他字符时网关将拒绝启动。由于 `/data/platform/settings.json` 会覆盖环境变量中的令牌，恢复方法是停止网关后把其中的 `auth.adminToken` 改为合规值，或删除该字段并通过环境变量提供合规令牌。`start.sh` 与 `deploy.sh` 生成的令牌已经合规。
+- **管理员令牌策略与恢复。** 令牌必须为 32–512 个 `A-Z a-z 0-9 . _ ~ -` 字符。只要 `/data/platform/settings.json` 存在，即使缺少令牌字段也会覆盖环境变量。停止网关，私下备份状态，用可信本地编辑器替换该文件中的 `auth.adminToken`。检查 `auth.adminTokens`，保留 `auth.required`、原属主及 `0600` 权限，再重启验证新令牌可用、已退役令牌被拒绝。不要将凭据放入命令行参数、日志或聊天。只删除字段**不会**重新启用环境令牌。
 - **Caddy Admin API 改用 Unix socket。** `GATEWAY_CADDY_ADMIN_ENDPOINT` 为空时，Caddy Admin API 监听 `unix://<GATEWAY_STATE_DIR>/caddy-admin.sock`（权限 `0600`），不再监听 TCP `127.0.0.1:2019`，同一网络命名空间或 host network VM 上的其他进程无法访问。由于控制平面自行持久化期望状态，Caddy 配置 autosave 已关闭。socket 绝对路径不得超过 100 字节。现有 `.env` 若显式设置 `http://127.0.0.1:2019`，仍使用回环 TCP 监听。
 - **暴露模式失败即关闭。** 只接受 `public`、`protected`、`internal`（空值视为 `public`）。路由 API、路由规则、Docker 绑定和持久化路由文件都会拒绝其他值，而不是把它当作 public。包含未知值的持久化文件现在会加载失败；请在备份副本中修正后再恢复。`exposure.mode` 未知或 `caddy.host` 无效的 Docker 标签会被跳过，并在该容器的路由警告中说明原因。
 - **管理域名优先。** 管理路由在用户路由之前渲染，同一域名的用户路由会被忽略，因此用户路由无法遮蔽或截获管理流量。
@@ -329,6 +329,8 @@ Caddy 2.11 改变了 HTTPS 上游的默认 Host 行为。渲染器现在显式�
 
 默认建议：保持 `GATEWAY_MANAGEMENT_HOST` 为空，通过 SSH 隧道、VPN、Bastion、Tailscale 或 WireGuard 访问 UI。
 
+SSH 示例：`ssh -N -L 127.0.0.1:18080:127.0.0.1:8080 user@gateway`；限制可登录 SSH 的来源。保留 API 认证：宿主机仅发布回环端口，不能阻止同 Docker 网络的容器访问容器内部监听器。不要向业务用户分发管理员令牌。连接不同网关时使用不同本地端口。Console 只在页面内存中保存令牌，移除旧浏览器存储中的令牌；退出或收到 401 会清空会话数据，重新加载页面后须登录。
+
 启用管理域名要求 `auth.required=true` 且至少配置一个管理员令牌，否则渲染拒绝。管理路由优先于用户路由，同一域名的用户路由不会被渲染。管理端响应带有防嵌入、`nosniff` 和 `no-referrer` Header，JSON 请求体限制为 1 MiB。Caddy 只在内部生成的回环管理代理上保留凭据；普通 protected 业务路由仍在转发前移除网关凭据。Console 遇到普通 HTTP 503 会显示错误并保留令牌；401 才要求重新登录。
 
 HTTP 与 HTTPS 使用独立 Caddy server，包括自定义端口；同一重叠端点的协议冲突会被拒绝。HTTPS 路由从默认 HTTP 入口重定向到实际 TLS 端口，且优先匹配显式 HTTP 路由。
@@ -345,9 +347,15 @@ Console 使用 Listener、Backend Pool 和 Routing Rule 组合一条路由：
 - `public` 允许任何能访问 Listener 的客户端，但仍受全局安全基线约束；`protected` 还要求提供已启用的网关令牌 Header；`internal` 只允许直接客户端 IP 位于 `gateway.internalSourceRanges`，且不参与托管公网 DNS/NSG 协调。其他暴露模式值会被拒绝，而不是当作 public。
 - Caddy 的 HTTP 反向代理会自动处理 HTTP 或 HTTPS 上的 WebSocket Upgrade，不需要单独的路由规则 WebSocket 开关。
 
-Listener、Backend Pool、Routing Rule、旧 Route API 和 Docker bind 的修改都会先持久化为草稿，点击**应用待处理更改**才激活。`/api/status` 根据 desired/applied 版本差异返回 `routingChangesPending`。手动 `POST /api/reconcile` 只确认 Caddy 实际接受的快照；期间保存的新草稿仍待应用。启动、周期协调、证书、安全策略和令牌刷新均使用已应用快照；存在草稿时，该快照的发现与健康检查仍继续运行。
+Listener、后端池、规则、旧路由 API 和 Docker 绑定的修改先保存为草稿。在 Console 查看差异再确认。`GET /api/changes?mode=apply`（或 `rollback`）返回脱敏差异、被忽略的规则及预计变更的 DNS、NSG 端口、证书域名。预览仅使用本地配置与已采样的发现结果，不查写 Azure、不请求证书、不加载 Caddy。确认使用 `POST /api/changes/apply` 和 `{"mode":"apply","reviewId":"…"}`（反向预览使用 `rollback`）。HTTP 409 表示必须重新审阅。`POST /api/changes/discard` 使用同一 apply 预览丢弃草稿，不切换流量；取消导入时恢复原先的本地草稿。
+
+`POST /api/reconcile/retry` **只重试已应用快照**，包括云同步失败后的重试。启动、周期协调和即时安全/令牌/证书更新也不会夹带草稿。兼容入口 `POST /api/reconcile` 仍发布当前期望快照。Caddy 确认丢失或落盘失败时，系统尝试恢复事先读取的实际运行配置。只有加载与本地提交均成功才报告 `committed`；`runtimeUnconfirmed` 表示恢复无法确认，应重试已应用配置并检查就绪状态与确认修订。云同步失败不撤销已提交的配置。
 
 v3 路由文件以一次原子替换保存 desired/applied 两份快照。普通草稿重启后仍保留但不会生效。升级前请备份状态：旧 v1/v2 文件无法识别历史未应用草稿，迁移时只能把当前文件内容作为已应用基线。旧程序不能读取 v3；降级前须恢复兼容备份。配置 ZIP 中的资源格式仍为 v2。
+
+v3 新增可选的上一成功路由快照，跨重启保留，无实际变更的协调不会覆盖它。不识别可选字段的 v3 旧程序下次写入时可能丢失回滚点。没有草稿时才能回滚；回滚发布一个**新**修订，恢复上一版监听器、后端池及规则。如果会恢复已退役的不可迁移上游 Header，系统拒绝回滚，应使用当前凭据准备草稿。回滚不还原管理凭据、签发策略、私钥、已签发证书、实例归属或远端云状态。
+
+仪表盘读取最近状态，不扫描 Docker 或证书库存。可查看构建版本/提交、期望/已应用/运行确认修订及确认时间。可选的 `GATEWAY_IMAGE_DIGEST` 只接受部署方已核实的 `sha256:…`，不接受标签。无法确定的信息显示未知。进入**证书**页时采样库存，只有当前策略管理且可明确归属的证书才触发到期提醒；采样时间不等同实时 TLS 探测或续期承诺。
 
 健康探测最多 8 个并发请求，每轮有 10 秒整体预算，同时保留配置的单请求超时。结果顺序不变，任一上游失败即标记该路由不健康。新配置加载不等待旧一轮探测或云操作完成；新一轮取消旧检查，仅当前代次可发布状态，Azure 操作另行串行执行。
 
@@ -361,7 +369,7 @@ v3 路由文件以一次原子替换保存 desired/applied 两份快照。普通
 
 **安全**页面编辑全局请求基线、内部路由来源范围和受保护路由令牌 Header 策略，并在保存后立即重新加载 Caddy。**设置**页面编辑期望 Deployment、Azure 集成参数和管理员登录令牌。
 
-Console 管理的设置会原子保存到 `/data/platform/settings.json`，POSIX 文件系统权限为 `0600`。对于 Console 管理的字段，它在 JSON 配置和环境变量之后加载。该文件以认证所需形式包含管理员令牌，必须作为敏感状态保护。如需让这些字段重新由文件/环境变量控制，应先停止网关再删除该文件。
+Console 管理的设置会原子保存到 `/data/platform/settings.json`，POSIX 文件系统权限为 `0600`。它会覆盖配置文件和环境中相应字段的值。请保护此文件：移除整个文件会重置所有这些设置，并可能重新启用旧环境令牌。令牌丢失时请使用[停机替换令牌流程](#安全加固与依赖刷新2026-12-03)。
 
 安全策略会立即应用；新管理员令牌也立即生效并使旧令牌失效。Deployment 和 Azure 改动保存为下次进程启动配置，因为 Docker 发现、凭据和 Azure SDK 客户端都在启动时构造。Console 切换 Deployment 不会修改 Docker 网络模式、挂载、宿主机端口发布或 VM 基础设施；启动方式也必须满足所选拓扑。
 
@@ -378,9 +386,11 @@ Console 管理的设置会原子保存到 `/data/platform/settings.json`，POSIX
 
 压缩包绝不包含已签发证书、私钥、Caddy 数据、管理员令牌、附加认证 Header 值、Azure 客户端密钥、Azure 实例身份、运行日志或审计日志。导入保留目标实例现有秘密值与资源所有权。
 
+导入同时保留目标的管理认证要求。上游 Header 不默认视为公开数据：仅支持 `Host` 的已知占位符（`{http.request.host}`、`{http.reverse_proxy.upstream.hostport}`、`{upstream_hostport}`）与 `X-Forwarded-Proto: http|https`。其他值会阻止导出/导入，提示只列字段名。不要为导出而删去线上路由所需的 Header；应准备独立脱敏副本，发布前在目标本地配置并审阅必需值。
+
 导入只接受上述固定文件集；重复、嵌套、未知、符号链接、超限、JSON 格式错误或含未知字段的条目都会被拒绝。系统会先校验路由与设置，并完整渲染候选 Caddy 配置，再暂存任何内容。成功导入只替换可编辑的内存草稿，不写入路由、设置或证书文件，也不重载 Caddy。状态 API 会返回 `configurationImportPending`；草稿等待应用期间，系统会阻止有冲突的设置、安全和证书修改。
 
-审阅导入的路由、设置与证书策略后，点击**应用待处理更改**。Caddy 接受候选配置后，网关逐文件原子替换并确认应用版本。返回的持久化错误会保留草稿供重试，并触发旧文件与旧 Caddy 配置恢复；恢复失败会明确报错。这不是跨文件的崩溃原子事务：导入前保留备份，进程在落盘中途崩溃后应恢复一组一致状态。证书申请在重载后异步开始，Apply 不等待签发。Deployment 和 Azure 设置仍需重启进程，相关客户端与拓扑才生效。
+查看导入的路由、设置和证书策略差异后再确认。Caddy 接受候选配置后，网关逐文件原子替换并确认应用版本。返回的持久化错误会保留草稿供重试，并触发旧文件与旧 Caddy 配置恢复；恢复失败会明确报错。这不是跨文件的崩溃原子事务：导入前保留备份，进程在落盘中途崩溃后应恢复一组一致状态。证书申请在重载后异步开始，Apply 不等待签发。Deployment 和 Azure 设置仍需重启进程，相关客户端与拓扑才生效。
 
 对应的认证 API 为：`GET /api/settings/configuration` 导出；以 `application/zip` 请求体调用 `POST /api/settings/configuration` 导入。压缩包上传上限为 8 MiB，解压后 JSON 总计上限为 4 MiB，单文件上限为 1 MiB。
 
@@ -433,7 +443,7 @@ Console 管理的设置会原子保存到 `/data/platform/settings.json`，POSIX
 | `GATEWAY_CERTIFICATE_AZURE_CLIENT_ID` | empty | App Registration 认证所需客户端 ID。 |
 | `GATEWAY_CERTIFICATE_AZURE_CLIENT_SECRET` | empty | App Registration 认证所需密钥，建议在 Console 输入以避免 shell history。 |
 
-“证书”页面的后端接口为 `GET/PUT /api/certificate` 和 `POST /api/certificate/refresh`。变更会先原子保存到 `GATEWAY_CERTIFICATE_FILE`，再立即执行协调；Console 会分别报告持久化结果与 Caddy 重新加载失败。已保存设置会在重启后恢复。客户端密钥会持久化，但 API 永不回传。启用 Azure DNS 协调后，证书中留空的订阅、DNS Zone 资源组和认证方式会根据匹配的已配置 DNS Zone 自动补全；显式填写的证书值不会被覆盖，NSG 资源组也绝不会被当作 DNS Zone 资源组。
+“证书”页面的后端接口为 `GET/PUT /api/certificate` 和 `POST /api/certificate/refresh`。策略变更先用已应用路由重载 Caddy，再原子写入 `GATEWAY_CERTIFICATE_FILE`。加载或保存失败会触发旧运行配置恢复；刷新不强制签发。已保存设置会在重启后恢复。客户端密钥会持久化，但 API 永不回传。启用 Azure DNS 协调后，证书中留空的订阅、DNS Zone 资源组和认证方式会根据匹配的已配置 DNS Zone 自动补全；显式填写的证书值不会被覆盖，NSG 资源组也绝不会被当作 DNS Zone 资源组。
 
 Caddy 会在托管证书到期前自动续期。续期要求网关和 Caddy 运行时保持工作、`/data/caddy` 持久化，并且配置的 HTTP-01、TLS-ALPN-01 或 DNS-01 验证仍可使用。Console 的“启用提前续期”会把续期窗口比例设为 `0.5` 并重新应用策略；CA 的 ACME Renewal Information（ARI）及 Caddy/CertMagic 调度仍可能影响实际续期时间。“重新加载 TLS 配置”只应用当前策略，不会强制续期。
 
@@ -534,7 +544,7 @@ Reconcile 会写入期望 A 记录、列出网关托管 A 记录用于清理、�
 3. 通过 Tailscale、WireGuard、Bastion、VPN 或等价私有路径保持管理访问私有。
 4. 使用 `IMAGE=<已发布镜像> DOCKER_NETWORKS=<network1,network2> ./start.sh start` 启动。
 
-启用 Azure NSG 协调后，网关会管理 80/443 及所有已启用公网 Listener 端口的入站访问，但绝不会开放 8080。`start.sh` 和独立 VM 部署都会把管理 UI 绑定到宿主机 `127.0.0.1:8080`。标准“容器 + Docker Socket”部署只发布 80/443，除非运维人员显式增加宿主机端口映射。
+启用 Azure NSG 协调后，网关会管理 80/443 及已启用公网 Listener 端口的入站访问。即使路由请求，也不会开放 8080、实际配置的控制端口或 Caddy Admin 的 TCP 端口。`start.sh` 和独立 VM 部署都会把管理 UI 绑定到宿主机 `127.0.0.1:8080`。标准“容器 + Docker Socket”部署只发布 80/443，除非运维人员显式增加宿主机端口映射。
 
 ## 运行时探针
 

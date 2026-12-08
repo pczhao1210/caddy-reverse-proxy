@@ -134,7 +134,9 @@ make docker-push
 
 ## 多架构发布
 
-**单架构机器推荐方式：** `./start.sh build` 和 `./start.sh push` 仅触发 [Gateway image 工作流](../.github/workflows/gateway-image.yml) 并返回，不使用本机 Docker、仓库凭据或模拟器。工作流须已进入默认分支。本机通过 `gh auth login` 登录具有 Actions 写权限的 GitHub 账号，先提交并推送源码分支。启动脚本核对远端分支与本地 `HEAD`，工作流再次校验预期 SHA。派发成功不表示构建或发布成功。
+**单架构机器推荐方式：** `./start.sh build` 和 `./start.sh push` 默认触发 [Gateway image 工作流](../.github/workflows/gateway-image.yml) 后立即返回，不使用本机 Docker、仓库凭据或模拟器。工作流须已进入默认分支。本机通过 `gh auth login` 登录具有 Actions 写权限的 GitHub 账号，先提交并推送源码分支。启动脚本核对远端分支与本地 `HEAD`，工作流再次校验预期 SHA。派发成功不表示构建或发布成功。
+
+**在终端查看进度：** 两个命令后均可加 `--follow`、`-f` 或 `follow`，例如 `./start.sh build --follow`、`./start.sh push -f`。脚本打印运行链接，只追踪 GitHub 为本次派发返回的 ID，即使同一提交上有并发任务也不会跟错。工作流失败或无法继续追踪时返回非零退出码。按 Ctrl+C 只断开本地查看；用终端中打印的 `gh run watch RUN_ID --exit-status` 可重新连接，无须再次触发构建或发布。
 
 - **Build：** 分别在原生 `ubuntu-24.04`（AMD64）、`ubuntu-24.04-arm`（ARM64）构建镜像，执行绑定证据的 Trivy 扫描与运行冒烟检查。不向镜像仓库写入，不使用 Docker Hub 密钥。验证后的两个 Docker 镜像各保留为三天的 Actions 产物。用 `gh run list --workflow gateway-image.yml` 找到运行，`gh run watch RUN_ID --exit-status` 查看结果；例如用 `gh run download RUN_ID -n gateway-build-arm64 -D image-arm64` 下载，再用 `docker load -i image-arm64/image-arm64.tar` 导入。只有导入或运行下载的镜像才需要本机 Docker。
 - **Push：** 在 GitHub **Settings → Environments** 创建 `dockerhub-release`，部署来源**仅允许默认分支**，不要放行标签或功能分支。添加环境密钥 `DOCKERHUB_USERNAME` 和 `DOCKERHUB_TOKEN`（对目标 Docker Hub 仓库有读写权限，无须删除权限）。不要把这些值放入仓库级 secrets、`image-build` 环境、`.env` 或工作流输入。`./start.sh push` 不要求先 `build`。两个原生运行器分别按摘要推送、拉取准确的运行镜像、扫描并启动，记录验证过的摘要。最终任务合并两个索引，逐一核对其子摘要和验证记录，再次检查旧目标后才按摘要晋升并复核 `latest`。晋升前失败不会改变 `latest`，不会部署网关或沿用上一次本地失败的候选。

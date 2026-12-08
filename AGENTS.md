@@ -74,7 +74,7 @@ Node tests use the built-in runner, without an npm install. Publishing tests use
 
 ## Operational Safety
 
-- `./start.sh build|push` only dispatches the [image workflow](.github/workflows/gateway-image.yml) for the pushed commit. Build exports verified native AMD64/ARM64 artifacts without publishing; push uses Docker Hub environment secrets and promotes `latest` only after both verified digests match. `make docker-build` remains local and single-platform; `make docker-push` runs the local multi-platform publisher and preserves an explicit `IMAGE=repository:tag`.
+- `./start.sh build|push` dispatches the [image workflow](.github/workflows/gateway-image.yml) for the pushed commit and returns by default; `--follow` watches that exact run. Build exports verified native AMD64/ARM64 artifacts without publishing; push uses Docker Hub environment secrets and promotes `latest` only after both verified digests match. `make docker-build` remains local and single-platform; `make docker-push` runs the local multi-platform publisher and preserves an explicit `IMAGE=repository:tag`.
 - Never overwrite the multi-platform `latest` with plain `docker push` of a single-platform local image. Preserve candidate validation and digest-based promotion. Serialize publishers to one tag: the target-change check is not registry compare-and-swap.
 - Prepare privileged binfmt support or builders only with explicit authorization. Build on a development machine, not a resource-constrained gateway VM. Do not silently change the default builder.
 - Remote candidate tags can share manifests with `latest`. If authorized to clean one up, delete only the named tag through the registry's tag-management API, not its shared manifest digest, then verify `latest` remains intact.

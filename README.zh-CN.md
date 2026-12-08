@@ -63,7 +63,9 @@ DOCKER_NETWORKS=frontend,internal ./start.sh start
 ./start.sh restore
 ```
 
-`build` 和 `push` 只触发 [GitHub Actions](.github/workflows/gateway-image.yml)。在干净且已推送的分支上运行即可；本机只需 Git 和已登录的 GitHub CLI（`gh`），不需要 Docker、Buildx 或 ARM 模拟器。`build` 分别在原生 AMD64、ARM64 运行器上扫描并启动镜像，提供三天内可下载的产物，不发布。`push` 从默认分支独立执行同样的检查，两个架构都通过后才更新 Docker Hub 的多架构 `latest`。命令成功表示**已派发**，不是**已发布**。首次配置 Docker Hub 凭据、查看进度及下载镜像见[多架构发布](docs/operations.zh-CN.md#多架构发布)。需要本机单架构镜像时仍可用 `make docker-build`。
+`build` 和 `push` 在 [GitHub Actions](.github/workflows/gateway-image.yml) 上运行。默认命令成功只表示**已派发**，不表示**已完成**。用 `./start.sh build --follow` 或 `./start.sh push -f`（也可写 `follow`）可看到本次运行的链接，在终端追踪各任务进度，失败时返回非零退出码。按 Ctrl+C 只停止查看，不会取消云端任务。
+
+请在干净且已推送的分支上运行；本机只需 Git 和已登录的 GitHub CLI（`gh`），不需要 Docker、Buildx 或 ARM 模拟器。`build` 分别在原生 AMD64、ARM64 运行器上扫描并启动镜像，提供三天内可下载的产物，不发布。`push` 从默认分支独立执行同样的检查，两个架构都通过后才更新 Docker Hub 的多架构 `latest`。首次配置 Docker Hub 凭据及下载镜像见[多架构发布](docs/operations.zh-CN.md#多架构发布)。需要本机单架构镜像时仍可用 `make docker-build`。
 
 如需发布其他仓库，可覆盖 `IMAGE` 或 `PUSH_IMAGE`；`start.sh` 会把传入的任何 tag 或 digest 都替换为 `latest`。`stop` 保留数据目录。`restore` 只删除受管容器、选定镜像及 `~/docker_files` 下经过路径保护的项目目录，不会修改 `.env` 或 Git 文件。端口、镜像仓库、network 与路径覆盖方式见 `./start.sh help`。
 

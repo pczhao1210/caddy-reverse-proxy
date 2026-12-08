@@ -37,7 +37,7 @@ fi
 
 usage() {
   cat <<EOF
-Usage: ./start.sh <command>
+Usage: ./start.sh <command> [--follow|-f|follow]
 
 Commands:
   build, --build      Dispatch a GitHub Actions build and check of AMD64 + ARM64 (no push)
@@ -46,6 +46,9 @@ Commands:
   stop, --stop        Stop the gateway container and preserve data
   restore, --restore  Remove the container, persisted data directory, and image
   help, --help        Show this help
+
+Build/push option:
+  --follow, -f, follow  Show the run URL and watch its progress until completion
 
 Environment:
   IMAGE             Gateway repository (tag is always latest)
@@ -60,9 +63,9 @@ Environment:
   WAIT_TIMEOUT      Readiness timeout in seconds (default: 120)
 
 Run build/push from a clean, pushed branch with an authenticated GitHub CLI (gh).
-Push is restricted to the repository's default branch. Dispatch does not wait for completion.
+Push is restricted to the repository's default branch. Without a follow option, dispatch returns immediately.
 Docker Hub example:
-  ./start.sh push
+  ./start.sh push --follow
   PUSH_IMAGE=pczhao1210/caddy-reverse-proxy:latest ./start.sh push
 EOF
 }
@@ -86,6 +89,7 @@ build_image() {
 
 dispatch_image() (
   mode=$1
+  workflow=gateway-image.yml
   command -v git >/dev/null 2>&1 || fail "A Git checkout is required to dispatch its exact commit."
   command -v gh >/dev/null 2>&1 || fail "Install GitHub CLI (gh) and sign in with Actions write access."
   cd "$ROOT_DIR"
@@ -101,8 +105,25 @@ dispatch_image() (
   fi
   remote_revision=$(gh api --method GET 'repos/{owner}/{repo}/commits' -f "sha=$branch" -F per_page=1 --jq '.[0].sha')
   [ "$remote_revision" = "$revision" ] || fail "The remote branch does not match local HEAD. Sync the branch before dispatching."
-  gh workflow run gateway-image.yml --ref "$branch" -f "mode=$mode" -f "image=$target" -f "expected_sha=$revision"
-  printf 'Dispatched %s for %s (%s); completion is not yet verified. See: gh run list --workflow gateway-image.yml --branch %s\n' "$mode" "$revision" "$target" "$branch"
+  if [ "$2" = false ]; then
+    gh workflow run "$workflow" --ref "$branch" -f "mode=$mode" -f "image=$target" -f "expected_sha=$revision"
+    printf 'Dispatched %s for %s (%s); completion is not yet verified. See: gh run list --workflow %s --branch %s\n' "$mode" "$revision" "$target" "$workflow" "$branch"
+    return
+  fi
+
+  run_details=$(gh api --method POST "repos/{owner}/{repo}/actions/workflows/$workflow/dispatches" \
+    -H 'X-GitHub-Api-Version: 2022-11-28' -F return_run_details=true \
+    -f "ref=$branch" -f "inputs[mode]=$mode" -f "inputs[image]=$target" -f "inputs[expected_sha]=$revision" \
+    --jq '[.workflow_run_id, .html_url] | @tsv')
+  read -r run_id run_url <<EOF
+$run_details
+EOF
+  case "$run_id" in
+    ''|0*|*[!0-9]*) fail "Dispatch accepted, but GitHub returned no valid run ID. Check gh run list --workflow $workflow --branch $branch before retrying." ;;
+  esac
+  printf 'Dispatched %s for %s (%s). Run %s: %s\n' "$mode" "$revision" "$target" "$run_id" "$run_url"
+  printf 'Ctrl+C stops local watching only. Resume: gh run watch %s --exit-status\n' "$run_id"
+  exec gh run watch "$run_id" --exit-status
 )
 
 ensure_image() {
@@ -285,11 +306,22 @@ case "$command_name" in
   --*) command_name=${command_name#--} ;;
 esac
 
-[ "$#" -le 1 ] || fail "Only one command is accepted. Run ./start.sh help for usage."
+follow=false
+if [ "$#" -gt 1 ]; then
+  [ "$#" -eq 2 ] || fail "Too many arguments. Run ./start.sh help for usage."
+  case "$command_name" in
+    build|push) ;;
+    *) fail "Only build and push accept a follow option. Run ./start.sh help for usage." ;;
+  esac
+  case "$2" in
+    --follow|-f|follow) follow=true ;;
+    *) fail "Unknown $command_name option: $2 (expected --follow, -f, or follow)." ;;
+  esac
+fi
 
 case "$command_name" in
   build|push)
-    dispatch_image "$command_name"
+    dispatch_image "$command_name" "$follow"
     ;;
   start)
     require_docker

@@ -38,8 +38,8 @@ This document tracks what is currently implemented and what still needs to be co
 
 ### Native GitHub Actions Image Builds (2026-12-08)
 
-- The launcher dispatches the pushed commit; AMD64 and ARM64 images are built and checked on separate native runners. Build-only exports images, while publication verifies both child digests and the unchanged target before promoting `latest`.
-- Local verification: workflow lint and 47 simulated publisher/scanner tests passed. No hosted build, registry write or deployment was performed. Next gate: merge the workflow, run a build-only dispatch, then configure the protected Docker Hub environment before the first authorized release. See [operations](operations.md#multi-architecture-publishing).
+- The launcher dispatches the pushed commit and returns by default; `--follow` watches that exact run. AMD64 and ARM64 images are built and checked on separate native runners. Build-only exports images, while publication verifies both child digests and the unchanged target before promoting `latest`.
+- After the initial workflow lint, all 51 publisher/scanner regressions passed. Against a loopback API, the installed GitHub CLI showed job progress, returned failure for a failed run and refused to watch without a run ID; none of these cases dispatched twice. No hosted build, registry write or deployment was performed. Next gate: from a clean, pushed branch, run `./start.sh build --follow`, then configure the protected Docker Hub environment before the first authorized release. See [operations](operations.md#multi-architecture-publishing).
 
 ### Reviewed Routing Changes And Gateway Status (2026-12-08)
 

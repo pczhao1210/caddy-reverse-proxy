@@ -8,6 +8,7 @@ const { test } = require('node:test');
 const root = resolve(__dirname, '..');
 const index = 'sha256:' + '1'.repeat(64);
 const revision = '4'.repeat(40);
+const dispatchEndpoint = 'repos/{owner}/{repo}/actions/workflows/gateway-image.yml/dispatches';
 const dockerStub = `#!/usr/bin/env node
 const fs = require('node:fs');
 const crypto = require('node:crypto');
@@ -139,8 +140,21 @@ function run(scenario, command = ['sh', join(__dirname, 'publish-multiarch.sh'),
     writeFileSync(join(directory, 'gh'), `#!/usr/bin/env node
 const args = process.argv.slice(2);
 require('node:fs').appendFileSync(process.env.FIXTURE_DIR+'/commands', JSON.stringify(['gh',...args])+'\\n');
-if (args[0] === 'api') console.log(process.env.SCENARIO === 'unpushed' ? '8'.repeat(40) : '${revision}');
-if (args[0] === 'workflow' && process.env.SCENARIO === 'dispatch-failure') process.exit(1);
+const scenario = process.env.SCENARIO;
+if (args[0] === 'api' && args.includes('${dispatchEndpoint}')) {
+  if (scenario === 'dispatch-failure') { console.error('dispatch rejected'); process.exit(1); }
+  if (scenario === 'missing-run-id') process.exit(0);
+  const id = Number(process.env.FIXTURE_RUN_ID || 19753168420);
+  const response = {workflow_run_id:scenario === 'invalid-run-id' ? 'not-an-id' : id, html_url:'https://github.com/example/gateway/actions/runs/'+id};
+  require('node:child_process').execFileSync('jq', ['-r',args[args.indexOf('--jq')+1]], {
+    input:JSON.stringify(response), stdio:['pipe','inherit','inherit']
+  });
+} else if (args[0] === 'api') console.log(scenario === 'unpushed' ? '8'.repeat(40) : '${revision}');
+if (args[0] === 'workflow' && scenario === 'dispatch-failure') process.exit(1);
+if (args[0] === 'run' && args[1] === 'watch') {
+  console.log('native (arm64): in_progress');
+  if (scenario === 'watch-failure') process.exit(7);
+}
 `, {mode:0o755});
     writeFileSync(join(directory, 'git'), `#!/bin/sh
 if [ "$1" = -C ]; then shift 2; fi
@@ -239,6 +253,7 @@ test('start.sh push dispatches the pushed commit and selected latest tag without
     assert(!result.commands.some(command => command[0] === 'docker'));
     const dispatch = result.commands.find(command => command[0] === 'gh' && command[1] === 'workflow');
     assert.deepEqual(dispatch, ['gh','workflow','run','gateway-image.yml','--ref','main','-f','mode=push','-f','image=example/custom:latest','-f','expected_sha='+revision]);
+    assert(!result.commands.some(command => command[1] === 'run' || command.includes(dispatchEndpoint)));
   }
 });
 
@@ -266,6 +281,51 @@ test('dispatch does not build unpushed changes or report a rejected dispatch as 
     assert.notEqual(result.status, 0);
     assert.doesNotMatch(result.stdout, /Dispatched /);
     assert.equal(result.commands.some(command => command[1] === 'workflow'), scenario === 'dispatch-failure');
+  }
+});
+
+test('build and push follow aliases show progress for exactly the run GitHub returned', () => {
+  for (const [command, option, id] of [['build','--follow','19753168420'], ['--push','-f','19753168421'], ['--build','follow','19753168422']]) {
+    const result = run('success', ['sh', join(root, 'start.sh'), command, option], {
+      FIXTURE_RUN_ID:id, PUSH_IMAGE:'example/release:old'
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const mode = command.replace(/^--/, '');
+    const [, dispatch, watch] = result.commands;
+    assert.equal(result.commands.length, 3); // Commit check, one dispatch, one watch; never look up the latest run.
+    for (const arg of [dispatchEndpoint, 'POST', 'ref=main', 'inputs[mode]='+mode, 'inputs[expected_sha]='+revision,
+      'inputs[image]=example/'+(mode === 'push' ? 'release' : 'gateway')+':latest', 'return_run_details=true']) {
+      assert(dispatch.includes(arg), arg);
+    }
+    assert.deepEqual(watch, ['gh','run','watch',id,'--exit-status']);
+    assert(result.stdout.includes('https://github.com/example/gateway/actions/runs/'+id));
+    assert.match(result.stdout, /native \(arm64\): in_progress/);
+  }
+});
+
+test('follow passes through the watch exit status and leaves a way to resume the same run', () => {
+  const result = run('watch-failure', ['sh', join(root, 'start.sh'), 'push', 'follow']);
+  assert.equal(result.status, 7, result.stderr);
+  assert.match(result.stdout, /gh run watch 19753168420 --exit-status/);
+  assert.equal(result.commands.filter(command => command.includes(dispatchEndpoint)).length, 1);
+  assert(!result.commands.some(command => command[1] === 'workflow'));
+});
+
+test('follow never guesses a run or redispatches after a rejection or an unusable run ID', () => {
+  for (const scenario of ['dispatch-failure', 'missing-run-id', 'invalid-run-id']) {
+    const result = run(scenario, ['sh', join(root, 'start.sh'), 'build', '-f']);
+    assert.notEqual(result.status, 0);
+    assert.equal(result.commands.filter(command => command.includes(dispatchEndpoint)).length, 1);
+    assert(!result.commands.some(command => ['workflow','run'].includes(command[1])));
+    assert.match(result.stderr, scenario === 'dispatch-failure' ? /dispatch rejected/ : /run ID/);
+  }
+});
+
+test('invalid follow arguments are rejected before dispatch or local lifecycle changes', () => {
+  for (const args of [['build','--other'], ['push','-f','follow'], ['start','-f'], ['stop','follow'], ['restore','--follow']]) {
+    const result = run('success', ['sh', join(root, 'start.sh'), ...args]);
+    assert.notEqual(result.status, 0);
+    assert.deepEqual(result.commands, []);
   }
 });
 

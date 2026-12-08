@@ -40,7 +40,7 @@ Start the VM profile directly from the repository:
 ./start.sh start
 ```
 
-The script pulls `pczhao1210/caddy-reverse-proxy:latest` before every startup and starts exactly one gateway container. It publishes 80/443 publicly, binds the Console to `127.0.0.1:8080`, and persists all state under `~/docker_files/caddy-reverse-proxy`. When `.env` does not contain a custom admin token, the script generates one, prints it once at startup, and stores it with the persisted state. `start.sh` requires Docker to be available; use the interactive local deployment mode below when Docker is not installed yet.
+The script pulls `pczhao1210/caddy-reverse-proxy:latest` before every startup and starts exactly one gateway container. It publishes 80/443 publicly, binds the Console to `127.0.0.1:8080`, and persists all state under `~/docker_files/caddy-reverse-proxy`. When `.env` does not contain a custom admin token, the script generates one, prints it once at startup, and stores it with the persisted state. Starting the gateway requires local Docker; use the interactive local deployment mode below when Docker is not installed yet.
 
 Open `http://127.0.0.1:8080` and sign in. The dashboard distinguishes the saved routing revision from the revision confirmed by Caddy and shows sampled problems. Route edits are drafts: review the changes, then confirm or discard. With no draft you can review and restore the previous successful **routing** version. Retrying the running configuration never publishes a draft. See [routing and management operations](docs/operations.md#routing-ui-semantics).
 
@@ -63,7 +63,7 @@ Other lifecycle commands accept either form, such as `build` or `--build`:
 ./start.sh restore
 ```
 
-`build` creates a local image for the build host. `push` independently builds and verifies both `linux/amd64` and `linux/arm64`, then publishes one `pczhao1210/caddy-reverse-proxy:latest` index; a prior local build is not required. Docker automatically selects the host architecture, including Ubuntu ARM64. Publishing requires a prepared Buildx builder and local execution support for both architectures; see [multi-architecture publishing](docs/operations.md#multi-architecture-publishing). Build on a development machine, not a small gateway VM.
+`build` and `push` only dispatch [GitHub Actions](.github/workflows/gateway-image.yml). From a clean, pushed branch, use Git and an authenticated GitHub CLI (`gh`); no local Docker, Buildx or ARM emulator is needed for either command. `build` scans and starts both images on native AMD64 and ARM64 runners, then keeps downloadable images for three days without publishing. `push` independently runs the checks from the default branch and promotes one multi-platform Docker Hub `latest` only after both pass. Dispatch success means **queued**, not **published**. For first-time Docker Hub secret setup, progress and downloads see [multi-architecture publishing](docs/operations.md#multi-architecture-publishing). Use `make docker-build` if you specifically need a local single-platform build.
 
 Set `IMAGE` or `PUSH_IMAGE` to select another repository; `start.sh` always replaces any supplied tag or digest with `latest`. `stop` preserves the data directory. `restore` removes only the managed container, the selected image, and the guarded project directory below `~/docker_files`; it does not modify `.env` or Git files. Run `./start.sh help` for port, image repository, network, and path overrides.
 

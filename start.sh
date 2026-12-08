@@ -40,8 +40,8 @@ usage() {
 Usage: ./start.sh <command>
 
 Commands:
-  build, --build      Build the local gateway image
-  push, --push        Build, verify, and publish AMD64 + ARM64 to Docker Hub
+  build, --build      Dispatch a GitHub Actions build and check of AMD64 + ARM64 (no push)
+  push, --push        Dispatch a verified AMD64 + ARM64 Docker Hub release on GitHub Actions
   start, --start      Start one gateway container and wait for readiness
   stop, --stop        Stop the gateway container and preserve data
   restore, --restore  Remove the container, persisted data directory, and image
@@ -50,7 +50,6 @@ Commands:
 Environment:
   IMAGE             Gateway repository (tag is always latest)
   PUSH_IMAGE        Docker Hub repository (tag is always latest; default: IMAGE)
-  MULTIARCH_BUILDER Buildx builder for push (default: gateway-multiarch)
   ENV_FILE          Optional environment file (default: .env, then .env.example)
   CONTAINER_NAME    Container name (default: caddy-reverse-proxy)
   DATA_DIR          Persistent data (default: ~/docker_files/caddy-reverse-proxy)
@@ -60,6 +59,8 @@ Environment:
   DOCKER_NETWORKS   Optional comma-separated workload networks
   WAIT_TIMEOUT      Readiness timeout in seconds (default: 120)
 
+Run build/push from a clean, pushed branch with an authenticated GitHub CLI (gh).
+Push is restricted to the repository's default branch. Dispatch does not wait for completion.
 Docker Hub example:
   ./start.sh push
   PUSH_IMAGE=pczhao1210/caddy-reverse-proxy:latest ./start.sh push
@@ -82,6 +83,27 @@ build_image() {
     --build-arg "GATEWAY_BUILD_VERSION=$(git -C "$ROOT_DIR" describe --tags --always --dirty 2>/dev/null || printf devel)" \
     --build-arg "GATEWAY_BUILD_COMMIT=$(git -C "$ROOT_DIR" rev-parse --verify HEAD 2>/dev/null || printf unknown)" "$ROOT_DIR"
 }
+
+dispatch_image() (
+  mode=$1
+  command -v git >/dev/null 2>&1 || fail "A Git checkout is required to dispatch its exact commit."
+  command -v gh >/dev/null 2>&1 || fail "Install GitHub CLI (gh) and sign in with Actions write access."
+  cd "$ROOT_DIR"
+  branch=$(git symbolic-ref --quiet --short HEAD) || fail "Check out a pushed branch before dispatching an image workflow."
+  revision=$(git rev-parse --verify HEAD)
+  changes=$(git status --porcelain)
+  [ -z "$changes" ] || fail "Commit and push your changes before dispatching; Actions cannot build the local working tree."
+  target=$IMAGE
+  if [ "$mode" = push ]; then
+    PUSH_IMAGE=${PUSH_IMAGE:-$IMAGE}
+    validate_docker_hub_image
+    target=$PUSH_IMAGE
+  fi
+  remote_revision=$(gh api --method GET 'repos/{owner}/{repo}/commits' -f "sha=$branch" -F per_page=1 --jq '.[0].sha')
+  [ "$remote_revision" = "$revision" ] || fail "The remote branch does not match local HEAD. Sync the branch before dispatching."
+  gh workflow run gateway-image.yml --ref "$branch" -f "mode=$mode" -f "image=$target" -f "expected_sha=$revision"
+  printf 'Dispatched %s for %s (%s); completion is not yet verified. See: gh run list --workflow gateway-image.yml --branch %s\n' "$mode" "$revision" "$target" "$branch"
+)
 
 ensure_image() {
   case "$IMAGE" in
@@ -220,7 +242,6 @@ validate_docker_hub_image() {
 }
 
 resolve_push_image() {
-  push_image_required=${1:-true}
   if [ -n "$PUSH_IMAGE" ]; then
     return
   fi
@@ -228,12 +249,7 @@ resolve_push_image() {
     */*) PUSH_IMAGE=$IMAGE ;;
     *)
       docker_hub_username=$(docker info 2>/dev/null | sed -n 's/^[[:space:]]*Username:[[:space:]]*//p' | sed -n '1p')
-      if [ -z "$docker_hub_username" ]; then
-        if [ "$push_image_required" = true ]; then
-          fail "Docker Hub username was not reported by Docker. Set PUSH_IMAGE=pczhao1210/caddy-reverse-proxy:latest."
-        fi
-        return 1
-      fi
+      [ -n "$docker_hub_username" ] || return 1
       PUSH_IMAGE="$docker_hub_username/$IMAGE"
       ;;
   esac
@@ -272,16 +288,8 @@ esac
 [ "$#" -le 1 ] || fail "Only one command is accepted. Run ./start.sh help for usage."
 
 case "$command_name" in
-  build)
-    require_docker
-    printf 'Building %s...\n' "$IMAGE"
-    build_image
-    ;;
-  push)
-    require_docker
-    resolve_push_image true
-    validate_docker_hub_image
-    sh "$ROOT_DIR/scripts/publish-multiarch.sh" "$PUSH_IMAGE"
+  build|push)
+    dispatch_image "$command_name"
     ;;
   start)
     require_docker
@@ -333,7 +341,7 @@ case "$command_name" in
     stop_container
     remove_data_dir
     remove_image "$IMAGE"
-    if resolve_push_image false && [ "$PUSH_IMAGE" != "$IMAGE" ]; then
+    if resolve_push_image && [ "$PUSH_IMAGE" != "$IMAGE" ]; then
       remove_image "$PUSH_IMAGE"
     fi
     printf '%s\n' 'Local gateway state has been removed.'

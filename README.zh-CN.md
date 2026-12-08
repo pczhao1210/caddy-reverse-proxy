@@ -40,7 +40,7 @@ AI Docker Farm 边缘网关是一个面向 Docker 与 Azure 工作负载的自�
 ./start.sh start
 ```
 
-脚本会在每次启动前拉取 `pczhao1210/caddy-reverse-proxy:latest`，并且只启动一个网关容器。80/443 对外发布，Console 仅绑定 `127.0.0.1:8080`，全部状态持久化到 `~/docker_files/caddy-reverse-proxy`。如果 `.env` 没有自定义管理员令牌，脚本会自动生成，在启动时显示一次，并随数据目录持久化。`start.sh` 要求 Docker 已可用；本机尚未安装 Docker 时，改用下方交互部署脚本的同机模式。
+脚本会在每次启动前拉取 `pczhao1210/caddy-reverse-proxy:latest`，并且只启动一个网关容器。80/443 对外发布，Console 仅绑定 `127.0.0.1:8080`，全部状态持久化到 `~/docker_files/caddy-reverse-proxy`。如果 `.env` 没有自定义管理员令牌，脚本会自动生成，在启动时显示一次，并随数据目录持久化。启动网关需要本机 Docker；本机尚未安装 Docker 时，改用下方交互部署脚本的同机模式。
 
 打开 `http://127.0.0.1:8080` 并登录。仪表盘分别显示已保存的路由修订、Caddy 确认的修订以及最近采样的异常。路由编辑先保存为草稿；查看差异后再确认发布或丢弃。没有草稿时，可以预览并恢复上一个成功的**路由**版本。重试线上配置不会发布草稿。详见[路由与管理操作](docs/operations.zh-CN.md#路由-ui-字段语义)。
 
@@ -63,7 +63,7 @@ DOCKER_NETWORKS=frontend,internal ./start.sh start
 ./start.sh restore
 ```
 
-`build` 生成构建机架构的本地镜像。`push` 会独立构建并验证 `linux/amd64` 和 `linux/arm64`，再发布统一的 `pczhao1210/caddy-reverse-proxy:latest` 索引，不要求先进行本地构建。Docker 会自动选择宿主机架构，包括 Ubuntu ARM64。发布需要预先配置 Buildx builder，并让本机 Docker 能执行两种架构，详见[多架构发布](docs/operations.zh-CN.md#多架构发布)。请在开发机上构建，不要让小规格网关 VM 承担编译。
+`build` 和 `push` 只触发 [GitHub Actions](.github/workflows/gateway-image.yml)。在干净且已推送的分支上运行即可；本机只需 Git 和已登录的 GitHub CLI（`gh`），不需要 Docker、Buildx 或 ARM 模拟器。`build` 分别在原生 AMD64、ARM64 运行器上扫描并启动镜像，提供三天内可下载的产物，不发布。`push` 从默认分支独立执行同样的检查，两个架构都通过后才更新 Docker Hub 的多架构 `latest`。命令成功表示**已派发**，不是**已发布**。首次配置 Docker Hub 凭据、查看进度及下载镜像见[多架构发布](docs/operations.zh-CN.md#多架构发布)。需要本机单架构镜像时仍可用 `make docker-build`。
 
 如需发布其他仓库，可覆盖 `IMAGE` 或 `PUSH_IMAGE`；`start.sh` 会把传入的任何 tag 或 digest 都替换为 `latest`。`stop` 保留数据目录。`restore` 只删除受管容器、选定镜像及 `~/docker_files` 下经过路径保护的项目目录，不会修改 `.env` 或 Git 文件。端口、镜像仓库、network 与路径覆盖方式见 `./start.sh help`。
 

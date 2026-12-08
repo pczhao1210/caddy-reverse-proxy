@@ -7,6 +7,7 @@ const { test } = require('node:test');
 
 const root = resolve(__dirname, '..');
 const index = 'sha256:' + '1'.repeat(64);
+const revision = '4'.repeat(40);
 const dockerStub = `#!/usr/bin/env node
 const fs = require('node:fs');
 const crypto = require('node:crypto');
@@ -23,13 +24,20 @@ const manifests = [
   {digest:digest('4'),platform:{os:'unknown',architecture:'unknown'},annotations:{'vnd.docker.reference.type':'attestation-manifest'}}
 ];
 if (args[0] === 'buildx' && args[1] === 'inspect') process.exit(scenario === 'missing-builder' ? 1 : 0);
-if (args[0] === 'buildx' && args[1] === 'build') {
+if (args[0] === 'version') {
+  console.log('linux/' + (process.env.RUNNER_ARCH || 'amd64'));
+} else if (args[0] === 'buildx' && args[1] === 'build') {
   if (scenario === 'build-failure') process.exit(1);
-  fs.writeFileSync(args[args.indexOf('--metadata-file')+1], JSON.stringify({'containerimage.digest':digest('1')}));
+  const platform = args[args.indexOf('--platform') + 1];
+  fs.writeFileSync(args[args.indexOf('--metadata-file')+1], JSON.stringify({'containerimage.digest':digest(platform === 'linux/arm64' ? 'b' : platform === 'linux/amd64' ? 'a' : '1')}));
 } else if (args[0] === 'buildx' && args[1] === 'imagetools' && args[2] === 'inspect') {
-  if (args[3].includes('@')) {
+  if (args[3].endsWith(digest('a')) || args[3].endsWith(digest('b'))) {
+    const arm = args[3].endsWith(digest('b'));
+    emit({digest:digest(arm ? 'b' : 'a'),manifests:[manifests[arm ? 1 : 0],manifests[2]]});
+  } else if (args[3].includes('@') || args[3].includes(':multiarch-')) {
     if (scenario === 'missing-arm64') manifests.splice(1,1);
     if (scenario === 'duplicate-platform') manifests.push(manifests[0]);
+    if (scenario === 'different-merged-child') manifests[1].digest = digest('9');
     emit({digest:digest('1'),manifests});
   } else if (fs.existsSync(work + '/promoted')) {
     emit({digest:digest(scenario === 'wrong-published-digest' ? '9' : '1'),manifests});
@@ -38,15 +46,17 @@ if (args[0] === 'buildx' && args[1] === 'build') {
     fs.writeFileSync(work+'/reads',String(count+1));
     if (scenario === 'new-target') { console.error('manifest unknown'); process.exit(1); }
     if (scenario === 'registry-error') { console.error('unauthorized'); process.exit(1); }
-    emit({digest:digest(scenario === 'concurrent-publisher' && count > 0 ? '9' : '0')});
+    emit({digest:digest(scenario === 'changed-before-promotion' || (scenario === 'concurrent-publisher' && count > 0) ? '9' : '0')});
   }
 } else if (args[0] === 'buildx' && args[1] === 'imagetools' && args[2] === 'create') {
-  fs.writeFileSync(work+'/promoted','yes');
+  if (!args[args.indexOf('--tag')+1].includes(':multiarch-')) fs.writeFileSync(work+'/promoted','yes');
 } else if (args[0] === 'image' && args[1] === 'inspect') {
-  const arm = args[2].includes(digest('3')) || args[2] === digest('7');
+  const arm = args[2].includes(digest('3')) || args[2] === digest('7') || (args[2].endsWith(':latest') && process.env.RUNNER_ARCH === 'arm64');
   if (args.includes('{{.Id}}')) console.log(digest(arm ? '7' : '6'));
   else if (args.includes('{{.Architecture}}')) console.log(arm ? 'arm64' : 'amd64');
   else emit({Os:'linux',Architecture:arm ? 'arm64' : 'amd64'});
+} else if (args[0] === 'image' && args[1] === 'save') {
+  fs.writeFileSync(args[args.indexOf('--output') + 1],args.at(-1));
 } else if (args[0] === 'create') {
   console.log(args.at(-1) === digest('7') ? 'fixture-scan-arm64' : 'fixture-scan-amd64');
 } else if (args[0] === 'cp') {
@@ -126,6 +136,22 @@ function run(scenario, command = ['sh', join(__dirname, 'publish-multiarch.sh'),
     writeFileSync(join(directory, 'docker'), dockerStub, { mode: 0o755 });
     writeFileSync(join(directory, 'curl'), curlStub, { mode: 0o755 });
     writeFileSync(join(directory, 'trivy'), trivyStub, { mode: 0o755 });
+    writeFileSync(join(directory, 'gh'), `#!/usr/bin/env node
+const args = process.argv.slice(2);
+require('node:fs').appendFileSync(process.env.FIXTURE_DIR+'/commands', JSON.stringify(['gh',...args])+'\\n');
+if (args[0] === 'api') console.log(process.env.SCENARIO === 'unpushed' ? '8'.repeat(40) : '${revision}');
+if (args[0] === 'workflow' && process.env.SCENARIO === 'dispatch-failure') process.exit(1);
+`, {mode:0o755});
+    writeFileSync(join(directory, 'git'), `#!/bin/sh
+if [ "$1" = -C ]; then shift 2; fi
+case "$1" in
+  status) if [ "$SCENARIO" = dirty ]; then echo ' M changed'; fi ;;
+  symbolic-ref) echo main ;;
+  rev-parse) echo '${revision}' ;;
+  describe) echo fixture ;;
+  *) exit 1 ;;
+esac
+`, {mode:0o755});
     const result = spawnSync(command[0], command.slice(1), {
       cwd: root,
       encoding: 'utf8',
@@ -206,12 +232,13 @@ test('a new target can be published, but post-promotion mismatch is reported', (
   assert(!result.stderr.includes('has not updated'));
 });
 
-test('start.sh push normalizes the selected repository to latest', () => {
+test('start.sh push dispatches the pushed commit and selected latest tag without Docker', () => {
   for (const overrides of [{ IMAGE: 'example/custom:old' }, { IMAGE: 'local', PUSH_IMAGE: 'example/custom@sha256:' + '8'.repeat(64) }]) {
     const result = run('success', ['sh', join(root, 'start.sh'), 'push'], overrides);
     assert.equal(result.status, 0, result.stderr);
-    const promotion = promotions(result)[0];
-    assert.equal(promotion[promotion.indexOf('--tag') + 1], 'example/custom:latest');
+    assert(!result.commands.some(command => command[0] === 'docker'));
+    const dispatch = result.commands.find(command => command[0] === 'gh' && command[1] === 'workflow');
+    assert.deepEqual(dispatch, ['gh','workflow','run','gateway-image.yml','--ref','main','-f','mode=push','-f','image=example/custom:latest','-f','expected_sha='+revision]);
   }
 });
 
@@ -222,13 +249,82 @@ test('make docker-push retains an explicitly supplied release tag', () => {
   assert.equal(promotion[promotion.indexOf('--tag') + 1], 'example/gateway:release-test');
 });
 
-test('local build remains local and start.sh rejects a non-Docker-Hub push', () => {
+test('start.sh build dispatches build-only and rejects a non-Docker-Hub push', () => {
   const build = run('success', ['sh', join(root, 'start.sh'), 'build']);
   assert.equal(build.status, 0, build.stderr);
-  assert(build.commands.some(command => command[1] === 'build'));
-  assert.equal(promotions(build).length, 0);
-  assert(!build.commands.some(command => command.includes('--push')));
+  assert(build.commands.some(command => command[0] === 'gh' && command.includes('mode=build')));
+  assert(!build.commands.some(command => command[0] === 'docker'));
   const invalid = run('success', ['sh', join(root, 'start.sh'), 'push'], { PUSH_IMAGE: 'registry.example.test/gateway' });
   assert.notEqual(invalid.status, 0);
   assert.equal(promotions(invalid).length, 0);
+  assert(!invalid.commands.some(command => command[1] === 'workflow'));
+});
+
+test('dispatch does not build unpushed changes or report a rejected dispatch as accepted', () => {
+  for (const scenario of ['dirty', 'unpushed', 'dispatch-failure']) {
+    const result = run(scenario, ['sh', join(root, 'start.sh'), '--build']);
+    assert.notEqual(result.status, 0);
+    assert.doesNotMatch(result.stdout, /Dispatched /);
+    assert.equal(result.commands.some(command => command[1] === 'workflow'), scenario === 'dispatch-failure');
+  }
+});
+
+const publisher = join(__dirname, 'publish-multiarch.sh');
+const target = 'example/gateway:latest';
+const ci = (scenario, args, arch) => run(scenario, ['sh', publisher, ...args], {RUNNER_ARCH: arch || 'amd64'});
+const updatesTarget = result => promotions(result).some(c => c[c.indexOf('--tag') + 1] === 'docker.io/'+target);
+
+test('native build-only scans and runs the image it exports without writing to a registry', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'gateway-native-build-'));
+  t.after(() => rmSync(dir, {recursive:true,force:true}));
+  const wrong = ci('success', ['--ci-build', target, 'arm64', dir], 'amd64');
+  assert.notEqual(wrong.status, 0);
+  assert(!wrong.commands.some(c => c.includes('build') || c.includes('--push')));
+  const result = ci('success', ['--ci-build', target, 'arm64', dir], 'arm64');
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.commands.filter(c => c[0] === 'trivy').length, 3);
+  assert(result.commands.some(c => c.includes('--load') && c.includes('linux/arm64')));
+  assert(result.commands.some(c => c[1] === 'run' && c.at(-1) === 'sha256:'+'7'.repeat(64)));
+  assert(!result.commands.some(c => c.includes('--push') || c.includes('imagetools') || c.some(a => a.includes('push=true'))));
+  assert.equal(readFileSync(join(dir,'image-arm64.tar'),'utf8'),target);
+});
+
+test('native publication joins only two verified child digests from this commit and guards the old target', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'gateway-native-push-'));
+  t.after(() => rmSync(dir, {recursive:true,force:true}));
+  for (const invalid of ['localhost/gateway:latest', 'another.registry.test/org/gateway:latest', 'example/gateway:not-latest']) {
+    const refused = ci('success', ['--ci-baseline', invalid]);
+    assert.notEqual(refused.status, 0);
+    assert.equal(refused.commands.length, 0);
+  }
+  const baseline = ci('success', ['--ci-baseline', target]);
+  assert.equal(baseline.status, 0, baseline.stderr);
+  const previous = baseline.stdout.trim();
+  const promote = ['--ci-promote', target, previous, dir];
+  for (const arch of ['amd64','arm64']) {
+    if (arch === 'arm64') {
+      const failed = ci('arm64-startup-exit', ['--ci-push',target,arch,dir], arch);
+      assert.notEqual(failed.status, 0);
+      assert.equal(existsSync(join(dir,'arm64.json')),false);
+      assert.notEqual(ci('success',promote).status,0);
+    }
+    const result = ci('success', ['--ci-push',target,arch,dir], arch);
+    assert.equal(result.status,0,result.stderr);
+    assert(result.commands.some(c => c.includes('type=image,name=docker.io/example/gateway,push-by-digest=true,name-canonical=true,push=true')));
+    assert(!updatesTarget(result));
+  }
+  for (const scenario of ['different-merged-child','changed-before-promotion']) {
+    const rejected = ci(scenario,promote);
+    assert.notEqual(rejected.status,0);
+    assert(!updatesTarget(rejected));
+  }
+  const result = ci('success',promote);
+  assert.equal(result.status,0,result.stderr);
+  assert(updatesTarget(result));
+  assert.equal(promotions(result).at(-1).at(-1),'docker.io/example/gateway@'+index);
+  const arm = join(dir,'arm64.json');
+  writeFileSync(arm, JSON.stringify({...JSON.parse(readFileSync(arm)),commit:'another-checkout'}));
+  const stale = ci('success',promote);
+  assert.notEqual(stale.status,0);
+  assert.equal(promotions(stale).length,0);
 });

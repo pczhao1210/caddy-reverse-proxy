@@ -1,0 +1,135 @@
+name: Gateway image
+run-name: ${{ inputs.mode }} ${{ inputs.image }} from ${{ github.ref_name }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Build downloadable images, or verify and publish to Docker Hub
+        type: choice
+        options: [build, push]
+        default: build
+        required: true
+      image:
+        description: Image name (push requires Docker Hub namespace/repository:latest)
+        default: pczhao1210/caddy-reverse-proxy:latest
+        type: string
+        required: true
+      expected_sha:
+        description: Commit expected by the caller (optional for manual dispatch)
+        type: string
+
+permissions:
+  contents: read
+concurrency:
+  group: gateway-image-${{ inputs.mode == 'push' && 'publish' || github.run_id }}
+  cancel-in-progress: false
+env:
+  MODE: ${{ inputs.mode }}
+  IMAGE: ${{ inputs.image }}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: ${{ inputs.mode == 'push' && 'dockerhub-release' || 'image-build' }}
+    outputs:
+      previous: ${{ steps.baseline.outputs.digest }}
+    steps:
+      - name: Check dispatch revision and publication branch
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          case "$MODE" in build|push) ;; *) echo "::error::Unknown image operation"; exit 1 ;; esac
+          if [[ -n "$EXPECTED_SHA" && "$EXPECTED_SHA" != "$GITHUB_SHA" ]]; then
+            echo "::error::The dispatched revision changed; sync and dispatch again."
+            exit 1
+          fi
+          if [[ "$MODE" == push && "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
+            echo "::error::Only the default branch can publish."
+            exit 1
+          fi
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - &hub-login
+        name: Authenticate to Docker Hub for publication
+        if: inputs.mode == 'push'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: docker.io
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - id: baseline
+        if: inputs.mode == 'push'
+        name: Record target digest before either build
+        run: |
+          digest=$(sh scripts/publish-multiarch.sh --ci-baseline "$IMAGE")
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+  native:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-24.04}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    environment: ${{ inputs.mode == 'push' && 'dockerhub-release' || 'image-build' }}
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - *checkout
+      - *hub-login
+      - name: Install checksum-pinned Trivy for the native runner
+        run: |
+          case "$ARCH" in
+            amd64) asset=64bit; sha=c7cbe3137fb8a48a17574bede3dd6beb16742d1e9772929940fc90082c39d9c0 ;;
+            arm64) asset=ARM64; sha=e174dff2a6dba5e3ae41f8d0537a6324405bd08132497340304c6b20e0f16a1f ;;
+            *) exit 1 ;;
+          esac
+          mkdir "$RUNNER_TEMP/scanner"
+          cd "$RUNNER_TEMP/scanner"
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/aquasecurity/trivy/releases/download/v0.76.1/trivy_0.76.1_Linux-$asset.tar.gz" -o trivy.tar.gz
+          printf '%s  trivy.tar.gz\n' "$sha" | sha256sum -c -
+          tar -xzf trivy.tar.gz trivy
+          echo "$PWD" >> "$GITHUB_PATH"
+      - name: Build, scan and smoke-test the exact native image
+        run: |
+          docker buildx create --name gateway-multiarch --driver docker-container \
+            --driver-opt image=moby/buildkit@sha256:6c2fa84a6b61ccd72899dde4239f8d5717f05f9a8ca6f3cad185fb1a95a94de3
+          sh scripts/publish-multiarch.sh "--ci-$MODE" "$IMAGE" "$ARCH" "$RUNNER_TEMP/verified"
+      - name: Keep the verified image (build) or its digest receipt (push)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gateway-${{ inputs.mode }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/verified/
+          retention-days: 3
+          if-no-files-found: error
+          overwrite: true
+
+  promote:
+    if: inputs.mode == 'push'
+    needs: [prepare, native]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: dockerhub-release
+    steps:
+      - *checkout
+      - *hub-login
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: gateway-push-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/receipts
+      - name: Verify the combined candidate and promote its immutable digest
+        env:
+          PREVIOUS: ${{ needs.prepare.outputs.previous }}
+        run: sh scripts/publish-multiarch.sh --ci-promote "$IMAGE" "$PREVIOUS" "$RUNNER_TEMP/receipts"

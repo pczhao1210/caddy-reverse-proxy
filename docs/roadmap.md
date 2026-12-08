@@ -36,6 +36,11 @@ This document tracks what is currently implemented and what still needs to be co
 
 ## Further Hardening
 
+### Native GitHub Actions Image Builds (2026-12-08)
+
+- The launcher dispatches the pushed commit; AMD64 and ARM64 images are built and checked on separate native runners. Build-only exports images, while publication verifies both child digests and the unchanged target before promoting `latest`.
+- Local verification: workflow lint and 47 simulated publisher/scanner tests passed. No hosted build, registry write or deployment was performed. Next gate: merge the workflow, run a build-only dispatch, then configure the protected Docker Hub environment before the first authorized release. See [operations](operations.md#multi-architecture-publishing).
+
 ### Reviewed Routing Changes And Gateway Status (2026-12-08)
 
 - Added two capabilities for the single-admin gateway: review and confirm a draft, discard it, or roll back one successful routing version; and see build identity, confirmed routing revision, upstream faults and sampled certificate alerts on the dashboard. No new service or front-end build is needed.

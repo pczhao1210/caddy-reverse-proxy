@@ -6,7 +6,14 @@ fail() {
   exit 1
 }
 
-[ "$#" -eq 1 ] || fail "Usage: sh scripts/publish-multiarch.sh repository:tag"
+mode=local
+case "${1:-}" in
+  --ci-baseline|--ci-build|--ci-push|--ci-promote) mode=${1#--ci-}; shift ;;
+esac
+case "$mode:$#" in
+  local:1|baseline:1|build:3|push:3|promote:3) ;;
+  *) fail "Usage: publish-multiarch.sh repository:tag | --ci-baseline target | --ci-build/--ci-push target arch output-dir | --ci-promote target previous receipt-dir" ;;
+esac
 target=$1
 case "$target" in
   ''|-*|*@*) fail "Supply a repository and tag, not a digest." ;;
@@ -16,14 +23,26 @@ case "${target##*/}" in
   *) target="$target:latest" ;;
 esac
 repository=${target%:*}
+if [ "$mode" != local ] && [ "$mode" != build ]; then
+  # Never send a release to a registry selected by a workflow input.
+  case "$repository" in
+    docker.io/*|index.docker.io/*) path=${repository#*/} ;;
+    localhost/*) fail "Actions push requires a Docker Hub repository" ;;
+    *) path=$repository ;;
+  esac
+  case "$target" in *[!a-z0-9_./:-]*) fail "Invalid Docker Hub release target" ;; esac
+  printf '%s\n' "$path" | grep -Eq '^[a-z0-9][a-z0-9_-]*/[a-z0-9]+([._-]+[a-z0-9]+)*$' &&
+    [ "${target##*:}" = latest ] || fail "Actions push requires a Docker Hub namespace/repository:latest"
+  repository=docker.io/$path
+  target=$repository:latest
+fi
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 builder=${MULTIARCH_BUILDER:-gateway-multiarch}
-for tool in docker jq curl trivy sha256sum; do
+tools='docker jq'
+case "$mode" in local|build|push) tools="$tools curl trivy sha256sum" ;; esac
+for tool in $tools; do
   command -v "$tool" >/dev/null 2>&1 || fail "Required publishing tool is missing: $tool"
 done
-docker info >/dev/null
-docker buildx version >/dev/null
-docker buildx inspect "$builder" --bootstrap || fail "Configure the $builder Buildx builder and ARM64 execution support; see docs/operations.md."
 
 work=$(mktemp -d)
 container=
@@ -45,7 +64,7 @@ trap 'exit 130' INT
 trap 'exit 143' HUP TERM
 
 valid_digest() {
-  printf '%s\n' "$1" | jq -Re 'test("^sha256:[a-f0-9]{64}$")' >/dev/null
+  jq -en --arg value "$1" '$value | test("^sha256:[a-f0-9]{64}\\z")' >/dev/null
 }
 
 target_digest() {
@@ -62,11 +81,11 @@ target_digest() {
 }
 
 validate_index() {
-  jq -e '
+  jq -e --arg platforms "$2" '
     (.manifests | type == "array") and
     ([.manifests[] | select(.annotations["vnd.docker.reference.type"] != "attestation-manifest") |
-      .platform.os + "/" + .platform.architecture] | sort == ["linux/amd64", "linux/arm64"])
-  ' "$1" >/dev/null || fail "Candidate must contain exactly linux/amd64 and linux/arm64 runtime manifests."
+      .platform.os + "/" + .platform.architecture] | sort == ($platforms | split(",") | sort))
+  ' "$1" >/dev/null || fail "Candidate must contain exactly these runtime platforms: $2"
 }
 
 runtime_failure() {
@@ -80,28 +99,33 @@ runtime_failure() {
   fail "$1"
 }
 
-previous=$(target_digest)
-suffix=$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')
-candidate="$repository:multiarch-$(date -u +%Y%m%d%H%M%S)-$suffix"
-printf 'Previous %s: %s\nCandidate: %s\n' "$target" "$previous" "$candidate"
-docker buildx build --builder "$builder" --platform linux/amd64,linux/arm64 \
-  --build-arg "GATEWAY_BUILD_VERSION=$(git -C "$root" describe --tags --always --dirty 2>/dev/null || printf devel)" \
-  --build-arg "GATEWAY_BUILD_COMMIT=$(git -C "$root" rev-parse --verify HEAD 2>/dev/null || printf unknown)" \
-  --file "$root/backend/Dockerfile" --tag "$candidate" \
-  --metadata-file "$work/build.json" --push "$root" || fail "Candidate build/push failed. Check the build output and registry login; target tag was not promoted."
-index=$(jq -er '."containerimage.digest"' "$work/build.json")
-valid_digest "$index" || fail "Build did not return a valid immutable index digest."
-candidate_ref="$repository@$index"
-docker buildx imagetools inspect "$candidate_ref" --format '{{json .Manifest}}' >"$work/candidate.json"
-[ "$(jq -r '.digest' "$work/candidate.json")" = "$index" ] || fail "Candidate digest changed."
-validate_index "$work/candidate.json"
+build_image() {
+  docker buildx build --builder "$builder" \
+    --build-arg "GATEWAY_BUILD_VERSION=$(git -C "$root" describe --tags --always --dirty 2>/dev/null || printf devel)" \
+    --build-arg "GATEWAY_BUILD_COMMIT=$(git -C "$root" rev-parse --verify HEAD 2>/dev/null || printf unknown)" \
+    --file "$root/backend/Dockerfile" --metadata-file "$work/build.json" "$@" "$root"
+}
 
-for architecture in amd64 arm64; do
+candidate_tag() {
+  suffix=$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')
+  printf '%s:multiarch-%s-%s\n' "$repository" "$(date -u +%Y%m%d%H%M%S)" "$suffix"
+}
+
+inspect_index() {
+  valid_digest "$1" || fail "Invalid candidate digest"
+  docker buildx imagetools inspect "$repository@$1" --format '{{json .Manifest}}' >"$work/candidate.json"
+  [ "$(jq -r '.digest' "$work/candidate.json")" = "$1" ] || fail "Candidate digest changed."
+  validate_index "$work/candidate.json" "$2"
+}
+
+child_digest() {
+  jq -er --arg arch "$1" '.manifests[] | select(.annotations["vnd.docker.reference.type"] != "attestation-manifest" and .platform.os == "linux" and .platform.architecture == $arch) | .digest' "$work/candidate.json"
+}
+
+verify_image() {
+  architecture=$1
   platform="linux/$architecture"
-  child=$(jq -er --arg architecture "$architecture" '.manifests[] | select(.platform.os == "linux" and .platform.architecture == $architecture) | .digest' "$work/candidate.json")
-  valid_digest "$child" || fail "Invalid $platform child manifest."
-  reference="$repository@$child"
-  docker pull --platform "$platform" "$reference" >/dev/null
+  reference=$2
   docker image inspect "$reference" --format '{{json .}}' >"$work/image.json"
   jq -e --arg architecture "$architecture" '.Architecture == $architecture and .Os == "linux"' "$work/image.json" >/dev/null || fail "Image config does not match $platform."
   sh "$root/scripts/scan-image.sh" "$reference" "$work/security-$architecture" || fail "$platform evidence-bound vulnerability scan failed; target tag was not promoted."
@@ -157,13 +181,87 @@ for architecture in amd64 arm64; do
   jq -e 'type == "object"' "$work/status.json" >/dev/null
   docker rm -f -v "$container" >/dev/null
   container=
-  printf 'Verified %s: %s\n' "$platform" "$child"
-done
+  printf 'Verified %s: %s\n' "$platform" "$reference"
+}
 
-[ "$(target_digest)" = "$previous" ] || fail "$target changed during validation; refusing to replace another publisher's update."
+verify_remote() {
+  child=$(child_digest "$1")
+  valid_digest "$child" || fail "Invalid linux/$1 child manifest."
+  docker pull --platform "linux/$1" "$repository@$child" >/dev/null
+  verify_image "$1" "$repository@$child"
+}
+
+platforms=linux/amd64,linux/arm64
+case "$mode" in
+  baseline) target_digest; exit ;;
+  promote)
+    previous=$2
+    [ "$previous" = absent ] || valid_digest "$previous" || fail "Invalid previous target digest"
+    receipts=$3
+    commit=$(git -C "$root" rev-parse --verify HEAD)
+    set --
+    for arch in amd64 arm64; do
+      receipt=$receipts/$arch.json
+      jq -e --arg commit "$commit" --arg target "$target" --arg arch "$arch" \
+        '.commit == $commit and .target == $target and .arch == $arch' "$receipt" >/dev/null || fail "Wrong verification receipt for $arch"
+      source_index=$(jq -er .index "$receipt")
+      valid_digest "$source_index" || fail "Invalid verified index for $arch"
+      set -- "$@" "$repository@$source_index"
+    done
+    candidate=$(candidate_tag)
+    docker buildx imagetools create --tag "$candidate" "$@"
+    docker buildx imagetools inspect "$candidate" --format '{{json .Manifest}}' >"$work/combined.json"
+    index=$(jq -er .digest "$work/combined.json")
+    inspect_index "$index" "$platforms"
+    for arch in amd64 arm64; do
+      child=$(child_digest "$arch")
+      valid_digest "$child" && [ "$child" = "$(jq -er .child "$receipts/$arch.json")" ] || fail "Combined index does not contain the verified $arch manifest."
+    done
+    ;;
+  local|build|push)
+    docker info >/dev/null
+    docker buildx inspect "$builder" --bootstrap || fail "Configure the $builder Buildx builder; see docs/operations.md."
+    if [ "$mode" = local ]; then
+      previous=$(target_digest)
+      candidate=$(candidate_tag)
+      printf 'Previous %s: %s\nCandidate: %s\n' "$target" "$previous" "$candidate"
+      build_image --platform "$platforms" --tag "$candidate" --push || fail "Candidate build/push failed; target tag was not promoted."
+      index=$(jq -er '."containerimage.digest"' "$work/build.json")
+      inspect_index "$index" "$platforms"
+      for arch in amd64 arm64; do verify_remote "$arch"; done
+    else
+      arch=$2
+      output=$3
+      case "$arch" in amd64|arm64) ;; *) fail "Unsupported native architecture" ;; esac
+      native=$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')
+      [ "$native" = "linux/$arch" ] || fail "Expected a native linux/$arch Docker engine, found $native"
+      mkdir -p -- "$output"
+      if [ "$mode" = build ]; then
+        build_image --platform "$native" --tag "$target" --load
+        id=$(docker image inspect "$target" --format '{{.Id}}')
+        valid_digest "$id" || fail "Invalid built image ID"
+        verify_image "$arch" "$id"
+        [ "$(docker image inspect "$target" --format '{{.Id}}')" = "$id" ] || fail "Build tag changed after verification"
+        docker image save --output "$output/image-$arch.tar" "$target"
+      else
+        build_image --platform "$native" --provenance=mode=min --output "type=image,name=$repository,push-by-digest=true,name-canonical=true,push=true"
+        index=$(jq -er '."containerimage.digest"' "$work/build.json")
+        inspect_index "$index" "$native"
+        verify_remote "$arch"
+        commit=$(git -C "$root" rev-parse --verify HEAD)
+        jq -n --arg arch "$arch" --arg commit "$commit" --arg target "$target" --arg index "$index" --arg child "$child" \
+          '{arch:$arch,commit:$commit,target:$target,index:$index,child:$child}' >"$output/$arch.json"
+      fi
+      exit 0
+    fi
+    ;;
+esac
+
+current=$(target_digest)
+[ "$current" = "$previous" ] || fail "$target changed during validation; refusing to replace another publisher's update."
 promotion_started=true
-docker buildx imagetools create --tag "$target" "$candidate_ref"
+docker buildx imagetools create --tag "$target" "$repository@$index"
 docker buildx imagetools inspect "$target" --format '{{json .Manifest}}' >"$work/published.json"
-validate_index "$work/published.json"
+validate_index "$work/published.json" "$platforms"
 [ "$(jq -r '.digest' "$work/published.json")" = "$index" ] || fail "Published digest differs from the verified candidate; inspect the registry before retrying."
 printf 'Published %s\nIndex: %s\nPlatforms: linux/amd64, linux/arm64\nPrevious digest: %s\n' "$target" "$index" "$previous"

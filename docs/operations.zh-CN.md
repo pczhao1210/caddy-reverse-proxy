@@ -134,7 +134,13 @@ make docker-push
 
 ## 多架构发布
 
-`./start.sh push` 与 `make docker-push` 复用 `scripts/publish-multiarch.sh`，从源码构建 `linux/amd64` 和 `linux/arm64`，不依赖本地已打标签的镜像。`start.sh` 始终发布 `latest`；Make 保留显式的 `IMAGE=repository:tag`。`build` 仍是本地单架构构建，不是发布前置步骤。不要再对单架构本地镜像执行普通 `docker push ...:latest`，否则会覆盖多架构索引。
+**单架构机器推荐方式：** `./start.sh build` 和 `./start.sh push` 仅触发 [Gateway image 工作流](../.github/workflows/gateway-image.yml) 并返回，不使用本机 Docker、仓库凭据或模拟器。工作流须已进入默认分支。本机通过 `gh auth login` 登录具有 Actions 写权限的 GitHub 账号，先提交并推送源码分支。启动脚本核对远端分支与本地 `HEAD`，工作流再次校验预期 SHA。派发成功不表示构建或发布成功。
+
+- **Build：** 分别在原生 `ubuntu-24.04`（AMD64）、`ubuntu-24.04-arm`（ARM64）构建镜像，执行绑定证据的 Trivy 扫描与运行冒烟检查。不向镜像仓库写入，不使用 Docker Hub 密钥。验证后的两个 Docker 镜像各保留为三天的 Actions 产物。用 `gh run list --workflow gateway-image.yml` 找到运行，`gh run watch RUN_ID --exit-status` 查看结果；例如用 `gh run download RUN_ID -n gateway-build-arm64 -D image-arm64` 下载，再用 `docker load -i image-arm64/image-arm64.tar` 导入。只有导入或运行下载的镜像才需要本机 Docker。
+- **Push：** 在 GitHub **Settings → Environments** 创建 `dockerhub-release`，部署来源**仅允许默认分支**，不要放行标签或功能分支。添加环境密钥 `DOCKERHUB_USERNAME` 和 `DOCKERHUB_TOKEN`（对目标 Docker Hub 仓库有读写权限，无须删除权限）。不要把这些值放入仓库级 secrets、`image-build` 环境、`.env` 或工作流输入。`./start.sh push` 不要求先 `build`。两个原生运行器分别按摘要推送、拉取准确的运行镜像、扫描并启动，记录验证过的摘要。最终任务合并两个索引，逐一核对其子摘要和验证记录，再次检查旧目标后才按摘要晋升并复核 `latest`。晋升前失败不会改变 `latest`，不会部署网关或沿用上一次本地失败的候选。
+- 仓库必须启用 Actions 并能使用这两种运行器。如果某一架构不可用或失败，不要跳过检查。Actions 会串行执行本仓库的发布任务；还须避免其他发布器同时改同一标签。`PUSH_IMAGE` 使用 Docker Hub `namespace/repository`，`start.sh` 会将标签统一为 `latest`。
+
+**本地替代方式：** `make docker-build` 仅构建本机架构。`make docker-push` 仍供已配置好的开发机在本地发布双架构镜像，保留显式的 `IMAGE=repository:tag`。两条发布路径共享[验证和晋升逻辑](../scripts/publish-multiarch.sh)。不要对单架构镜像执行普通 `docker push ...:latest`。
 
 发布机需要 Docker、Buildx、`jq`、`sha256sum`、Trivy（已验证 0.76.1）和支持 `--retry-all-errors` 的 `curl`。请在终端直接使用 `docker login` 登录。builder 与本机 Docker daemon 都需要能够执行两种目标架构，以便进行运行时检查。以下一次性配置适用于 Linux AMD64 开发机；binfmt 命令具有特权，会更改宿主机级执行支持，必须获得宿主机所有者许可，不应在网关 VM 上执行：
 
@@ -143,7 +149,7 @@ docker run --privileged --rm tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c4
 docker buildx create --name gateway-multiarch --driver docker-container \
 	--driver-opt image=moby/buildkit@sha256:6c2fa84a6b61ccd72899dde4239f8d5717f05f9a8ca6f3cad185fb1a95a94de3
 docker buildx inspect gateway-multiarch --bootstrap
-./start.sh push
+make docker-push
 ```
 
 已有合适的 builder 时可通过 `MULTIARCH_BUILDER` 复用；脚本不会改变默认 builder，也不会自动安装模拟器。ARM 发布机则需要相应的 AMD64 执行支持。Go 与 xcaddy 在 `BUILDPLATFORM` 原生编译，明确指定目标 OS/架构；目标 Alpine 阶段仍执行 Caddy 版本/插件检查。Ubuntu 宿主机不需要 Ubuntu 容器基底。已配置的 builder 和缓存会保留，供后续发布复用。
@@ -152,7 +158,7 @@ docker buildx inspect gateway-multiarch --bootstrap
 
 2026-10-30 追加执行验证时，已先取得宿主机所有者明确授权，仅注册 ARM64 binfmt。两个实际不可变候选均通过启动、ELF、Caddy/Azure 插件、就绪/存活及匿名/认证 API 检查，没有晋升 registry 目标标签。全部后端普通 Go 测试以 ARM64 可执行文件在 QEMU 下运行，使用候选镜像的真实 ARM64 Caddy，只读挂载测试/源码，无外部网络、云端集成或 Docker socket，覆盖路由、TLS、HTTP/3、内部 CA 与证书；AMD64 通过原生 race/vet。两个候选的原始/SBOM/适用性扫描也通过，44 项扫描/发布回归通过，覆盖启动即退出及 ELF 检查前退出的竞争。未运行 ARM64 race、原生 ARM 硬件/性能或真实云端/ACME 验证。下方此前“ARM64 无法执行”的记录属于注册前基线。
 
-发布时先推送唯一的 `multiarch-*` 候选标签，验证不可变索引、各平台镜像配置，对两个架构执行下述绑定证据的漏洞门槛，再核验 ELF 架构、Caddy 版本和 Azure DNS 插件，并在隔离容器中验证就绪、存活、匿名 401 和带令牌的 API。证据缺失/被篡改或仍有漏洞都会阻止晋升。状态为临时数据，仅映射随机回环管理端口，不挂载真实 Docker socket，也不开启云端集成。检查失败不会更新目标标签；临时容器会清理，候选标签保留供排查或手动按保留策略清理。
+本地发布先推送唯一的 `multiarch-*` 候选标签，Actions 则在两个原生任务通过后创建该标签。两种路径都验证不可变清单、各平台镜像配置、绑定证据的漏洞门槛、ELF 架构、Caddy 版本及 Azure DNS 插件。隔离容器须通过就绪、存活、匿名 401 和带令牌的 API 检查。证据缺失/被篡改或仍有漏洞都会阻止晋升。状态为临时数据，仅映射随机回环管理端口，不挂载真实 Docker socket，也不开启云端集成。检查失败不会更新目标标签；临时容器会清理，已创建的候选标签保留供排查。
 
 更新目标标签前会确认它的摘要未在构建期间改变。这是乐观检查，不是 registry 原子比较交换；同一标签的发布仍需串行执行。更新时使用已验证的索引摘要，并在更新后再次核对；更新后的验证报错需要先检查仓库，不应盲目重试。保留输出中的旧摘要用于回退。经授权，可用 `docker buildx imagetools create --prefer-index=false --tag <repository:tag> <repository>@<previous-digest>` 恢复旧引用；恢复旧单架构 manifest 也会移除 ARM64 支持。
 

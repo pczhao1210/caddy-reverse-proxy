@@ -22,7 +22,12 @@ func (s *Server) handleListeners(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"listeners": s.store.Listeners()})
 	case http.MethodPost:
 		var listener model.Listener
-		if !decodeJSONBody(w, r, &listener) || s.rejectManagementPort(w, listener.Port) {
+		release := s.beginMutation(w, r, &listener)
+		if release == nil {
+			return
+		}
+		defer release()
+		if s.rejectManagementPort(w, listener.Port) {
 			return
 		}
 		created, err := s.store.AddListener(listener)
@@ -47,7 +52,12 @@ func (s *Server) handleListenerByID(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPut:
 		var listener model.Listener
-		if !decodeJSONBody(w, r, &listener) || s.rejectManagementPort(w, listener.Port) {
+		release := s.beginMutation(w, r, &listener)
+		if release == nil {
+			return
+		}
+		defer release()
+		if s.rejectManagementPort(w, listener.Port) {
 			return
 		}
 		listener.ID = id
@@ -60,6 +70,11 @@ func (s *Server) handleListenerByID(w http.ResponseWriter, r *http.Request) {
 		s.markRoutingChangesPending()
 		writeJSON(w, http.StatusOK, map[string]any{"listener": updated, "pendingApply": true})
 	case http.MethodDelete:
+		release := s.beginMutation(w, r, nil)
+		if release == nil {
+			return
+		}
+		defer release()
 		if err := s.store.DeleteListener(id); err != nil {
 			writeRoutingResourceError(w, err)
 			return
@@ -78,9 +93,11 @@ func (s *Server) handleBackendPools(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"backendPools": s.store.BackendPools()})
 	case http.MethodPost:
 		var pool model.BackendPool
-		if !decodeJSONBody(w, r, &pool) {
+		release := s.beginMutation(w, r, &pool)
+		if release == nil {
 			return
 		}
+		defer release()
 		created, err := s.store.AddBackendPool(pool)
 		if err != nil {
 			writeRoutingResourceError(w, err)
@@ -103,9 +120,11 @@ func (s *Server) handleBackendPoolByID(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPut:
 		var pool model.BackendPool
-		if !decodeJSONBody(w, r, &pool) {
+		release := s.beginMutation(w, r, &pool)
+		if release == nil {
 			return
 		}
+		defer release()
 		pool.ID = id
 		updated, err := s.store.ReplaceBackendPool(pool)
 		if err != nil {
@@ -116,6 +135,11 @@ func (s *Server) handleBackendPoolByID(w http.ResponseWriter, r *http.Request) {
 		s.markRoutingChangesPending()
 		writeJSON(w, http.StatusOK, map[string]any{"backendPool": updated, "pendingApply": true})
 	case http.MethodDelete:
+		release := s.beginMutation(w, r, nil)
+		if release == nil {
+			return
+		}
+		defer release()
 		if err := s.store.DeleteBackendPool(id); err != nil {
 			writeRoutingResourceError(w, err)
 			return
@@ -134,9 +158,11 @@ func (s *Server) handleRoutingRules(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"routingRules": s.store.RoutingRules()})
 	case http.MethodPost:
 		var rule model.RoutingRule
-		if !decodeJSONBody(w, r, &rule) {
+		release := s.beginMutation(w, r, &rule)
+		if release == nil {
 			return
 		}
+		defer release()
 		created, err := s.store.AddRoutingRule(rule)
 		if err != nil {
 			writeRoutingResourceError(w, err)
@@ -159,9 +185,11 @@ func (s *Server) handleRoutingRuleByID(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPut:
 		var rule model.RoutingRule
-		if !decodeJSONBody(w, r, &rule) {
+		release := s.beginMutation(w, r, &rule)
+		if release == nil {
 			return
 		}
+		defer release()
 		rule.ID = id
 		updated, err := s.store.ReplaceRoutingRule(rule)
 		if err != nil {
@@ -172,6 +200,11 @@ func (s *Server) handleRoutingRuleByID(w http.ResponseWriter, r *http.Request) {
 		s.markRoutingChangesPending()
 		writeJSON(w, http.StatusOK, map[string]any{"routingRule": updated, "pendingApply": true})
 	case http.MethodDelete:
+		release := s.beginMutation(w, r, nil)
+		if release == nil {
+			return
+		}
+		defer release()
 		if err := s.store.DeleteRoutingRule(id); err != nil {
 			writeRoutingResourceError(w, err)
 			return

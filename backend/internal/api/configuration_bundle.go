@@ -103,6 +103,11 @@ func (s *Server) importConfigurationBundle(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	release := s.beginMutation(w, r, nil)
+	if release == nil {
+		return
+	}
+	defer release()
 	active := s.configSnapshot()
 	persistedSettings, err := s.persistedSettings()
 	if err != nil {

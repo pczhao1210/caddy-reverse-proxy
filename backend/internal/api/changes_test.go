@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -86,6 +87,84 @@ func (f *reviewFixture) stage(host string) {
 	set.RoutingRules[0].Headers = map[string]string{"X-Business": "private-fixture-marker"}
 	if err := f.store.ReplaceResources(set); err != nil {
 		f.t.Fatal(err)
+	}
+}
+
+type pausedChecks struct {
+	health, cloud, resume chan struct{}
+}
+
+func (p pausedChecks) Check(ctx context.Context, _ []model.RouteConfig) []model.RouteHealthStatus {
+	close(p.health)
+	select {
+	case <-p.resume:
+	case <-ctx.Done():
+	}
+	return nil
+}
+
+func (p pausedChecks) Reconcile(ctx context.Context, _ []model.RouteConfig) model.AzureResult {
+	close(p.cloud)
+	select {
+	case <-p.resume:
+	case <-ctx.Done():
+	}
+	return model.AzureResult{Enabled: true}
+}
+
+func TestPostCommitChecksDoNotBlockDraftOrReview(t *testing.T) {
+	for _, operation := range []string{"reviewed", "live", "retry"} {
+		t.Run(operation, func(t *testing.T) {
+			f := newReviewFixture(t, "")
+			checks := pausedChecks{make(chan struct{}), make(chan struct{}), make(chan struct{}, 2)}
+			defer close(checks.resume)
+			f.reconciler = reconcile.New(reconcile.Options{Config: f.cfg, Store: f.store, Loader: f.loader,
+				Renderer: caddy.NewRenderer(f.cfg), HealthChecker: checks, AzureManager: checks})
+			f.handler = NewServer(Options{Config: f.cfg, Store: f.store, Reconciler: f.reconciler, CertificateStore: &testCertificateStore{}}).Handler()
+			method, path, body := "POST", "/api/reconcile/retry", ""
+			if operation == "reviewed" {
+				f.stage("live.example.test")
+				path = "/api/changes/apply"
+				body = `{"mode":"apply","reviewId":"` + f.review("apply").ReviewID + `"}`
+			} else if operation == "live" {
+				method, path, body = "PUT", "/api/certificate", `{"issuer":"letsencrypt"}`
+			}
+			request := func(method, path, body string) <-chan int {
+				done := make(chan int, 1)
+				go func() {
+					w := httptest.NewRecorder()
+					f.handler.ServeHTTP(w, authenticatedRequest(method, path, body, f.cfg.Auth.AdminToken))
+					done <- w.Code
+				}()
+				return done
+			}
+			publishing := request(method, path, body)
+			for i, entered := range []chan struct{}{checks.health, checks.cloud} {
+				select {
+				case <-entered:
+				case <-time.After(2 * time.Second):
+					t.Fatal("post-commit check not reached")
+				}
+				var response <-chan int
+				if i == 0 {
+					response = request("POST", "/api/listeners", `{"name":"new","hostname":"draft.example.test"}`)
+				} else {
+					response = request("GET", "/api/changes", "")
+				}
+				select {
+				case code := <-response:
+					if code != []int{201, 200}[i] {
+						t.Fatalf("operation %d: status %d", i, code)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatal("post-commit check held the API mutation lock")
+				}
+				checks.resume <- struct{}{}
+			}
+			if code := <-publishing; code != 200 || !f.store.Pending() {
+				t.Fatalf("publication lost a later draft: status=%d", code)
+			}
+		})
 	}
 }
 

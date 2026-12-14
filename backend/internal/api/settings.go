@@ -48,15 +48,17 @@ func (s *Server) handleSecuritySettings(w http.ResponseWriter, r *http.Request) 
 		methodNotAllowed(w)
 		return
 	}
+	var request securitySettingsRequest
+	release := s.beginMutation(w, r, &request)
+	if release == nil {
+		return
+	}
+	defer release()
 	if s.rejectWhileConfigurationImportPending(w) {
 		return
 	}
 	if s.settingsStore == nil {
 		writeError(w, http.StatusServiceUnavailable, "settings persistence is unavailable")
-		return
-	}
-	var request securitySettingsRequest
-	if !decodeJSONBody(w, r, &request) {
 		return
 	}
 	active := s.configSnapshot()
@@ -82,7 +84,7 @@ func (s *Server) handleSecuritySettings(w http.ResponseWriter, r *http.Request) 
 	desired.InternalSourceRanges = append([]string(nil), candidate.Gateway.InternalSourceRanges...)
 	desired.Auth.AllowBearerToken = candidate.Auth.ProtectedRoutes.AllowBearerToken
 	desired.Auth.AllowAdminTokenHeader = candidate.Auth.ProtectedRoutes.AllowAdminTokenHeader
-	result, ok := s.commitLiveConfig(w, r, candidate, func() error { return s.settingsStore.Save(desired) })
+	result, ok := s.commitLiveConfig(w, r, candidate, release, func() error { return s.settingsStore.Save(desired) })
 	if !ok {
 		return
 	}
@@ -98,15 +100,17 @@ func (s *Server) handleSystemSettings(w http.ResponseWriter, r *http.Request) {
 		methodNotAllowed(w)
 		return
 	}
+	var request systemSettingsRequest
+	release := s.beginMutation(w, r, &request)
+	if release == nil {
+		return
+	}
+	defer release()
 	if s.rejectWhileConfigurationImportPending(w) {
 		return
 	}
 	if s.settingsStore == nil {
 		writeError(w, http.StatusServiceUnavailable, "settings persistence is unavailable")
-		return
-	}
-	var request systemSettingsRequest
-	if !decodeJSONBody(w, r, &request) {
 		return
 	}
 	active := s.configSnapshot()
@@ -136,7 +140,7 @@ func (s *Server) handleSystemSettings(w http.ResponseWriter, r *http.Request) {
 	if newToken != "" {
 		active.Auth.AdminToken = newToken
 		active.Auth.AdminTokens = nil
-		result, ok := s.commitLiveConfig(w, r, active, func() error { return s.settingsStore.Save(desired) })
+		result, ok := s.commitLiveConfig(w, r, active, release, func() error { return s.settingsStore.Save(desired) })
 		if !ok {
 			return
 		}
@@ -212,7 +216,7 @@ func (s *Server) applyLiveConfig(cfg model.AppConfig) {
 	}
 }
 
-func (s *Server) commitLiveConfig(w http.ResponseWriter, r *http.Request, cfg model.AppConfig, persist func() error) (model.ReconcileResult, bool) {
+func (s *Server) commitLiveConfig(w http.ResponseWriter, r *http.Request, cfg model.AppConfig, release func(), persist func() error) (model.ReconcileResult, bool) {
 	if s.reconciler == nil {
 		writeError(w, http.StatusServiceUnavailable, "configuration reconciliation is unavailable")
 		return model.ReconcileResult{}, false
@@ -224,6 +228,7 @@ func (s *Server) commitLiveConfig(w http.ResponseWriter, r *http.Request, cfg mo
 		}
 		s.applyLiveConfig(cfg)
 		committed = true
+		release()
 		return nil
 	})
 	if !committed {

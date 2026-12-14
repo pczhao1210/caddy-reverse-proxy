@@ -260,7 +260,7 @@ func (s *Store) ReplaceRoutingRule(rule model.RoutingRule) (model.RoutingRule, e
 	defer s.mu.Unlock()
 	snapshot := s.snapshotLocked()
 	normalizeRoutingRule(&rule)
-	if err := s.validateRoutingRuleLocked(rule, rule.ID); err != nil {
+	if err := validateRoutingRule(rule); err != nil {
 		return rule, err
 	}
 	found := false
@@ -292,45 +292,29 @@ func (s *Store) DeleteRoutingRule(id string) error {
 	return s.commitLocked(snapshot)
 }
 
-func (s *Store) addCompatibilityRoute(route model.RouteConfig) (model.RouteConfig, error) {
-	if err := validate(route); err != nil {
-		return route, err
+func prepareCompatibilityRoute(route *model.RouteConfig) error {
+	if err := validate(*route); err != nil {
+		return err
 	}
-	normalize(&route)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, existing := range s.routes {
-		if route.ID != "" && existing.ID == route.ID {
-			return route, fmt.Errorf("route id %q already exists", route.ID)
-		}
-		if existing.Host == route.Host && existing.PathPrefix == route.PathPrefix {
-			return route, fmt.Errorf("route for host %q already exists", route.Host)
-		}
-	}
-	snapshot := s.snapshotLocked()
-	created, err := s.migrateRouteLocked(route)
-	if err != nil {
-		s.restoreLocked(snapshot)
-		return route, err
-	}
-	if err := s.commitLocked(snapshot); err != nil {
-		return route, err
-	}
-	return created, nil
+	normalize(route)
+	return nil
 }
 
-func (s *Store) replaceCompatibilityRoute(route model.RouteConfig) (model.RouteConfig, error) {
-	if route.ID == "" {
+func (s *Store) saveCompatibilityRoute(route model.RouteConfig, replace bool) (model.RouteConfig, error) {
+	if replace && route.ID == "" {
 		return route, fmt.Errorf("route id is required")
 	}
-	if err := validate(route); err != nil {
+	if err := prepareCompatibilityRoute(&route); err != nil {
 		return route, err
 	}
-	normalize(&route)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if findRoutingRule(s.routingRules, route.ID) == nil {
+	old := findRoutingRule(s.routingRules, route.ID)
+	if replace && old == nil {
 		return route, fmt.Errorf("route id %q not found", route.ID)
+	}
+	if !replace && old != nil {
+		return route, fmt.Errorf("route id %q already exists", route.ID)
 	}
 	for _, existing := range s.routes {
 		if existing.ID != route.ID && existing.Host == route.Host && existing.PathPrefix == route.PathPrefix {
@@ -338,18 +322,20 @@ func (s *Store) replaceCompatibilityRoute(route model.RouteConfig) (model.RouteC
 		}
 	}
 	snapshot := s.snapshotLocked()
-	oldRule := *findRoutingRule(s.routingRules, route.ID)
-	deleteRoutingRuleByID(&s.routingRules, route.ID)
-	s.pruneCompatibilityResourcesLocked(oldRule)
-	created, err := s.migrateRouteLocked(route)
-	if err != nil {
+	if replace {
+		removed := *old
+		deleteRoutingRuleByID(&s.routingRules, route.ID)
+		s.pruneCompatibilityResourcesLocked(removed)
+	}
+	if err := s.appendCompatibilityResourcesLocked(route); err != nil {
 		s.restoreLocked(snapshot)
 		return route, err
 	}
 	if err := s.commitLocked(snapshot); err != nil {
 		return route, err
 	}
-	return created, nil
+	// The compatibility rule is appended last and compilation preserves order.
+	return cloneRoutes(s.routes[len(s.routes)-1:])[0], nil
 }
 
 func (s *Store) deleteCompatibilityRoute(id string) error {
@@ -366,11 +352,7 @@ func (s *Store) deleteCompatibilityRoute(id string) error {
 	return s.commitLocked(snapshot)
 }
 
-func (s *Store) migrateRouteLocked(route model.RouteConfig) (model.RouteConfig, error) {
-	if err := validate(route); err != nil {
-		return route, err
-	}
-	normalize(&route)
+func (s *Store) appendCompatibilityResourcesLocked(route model.RouteConfig) error {
 	if route.ID == "" {
 		route.ID = nextID("route")
 	}
@@ -399,12 +381,16 @@ func (s *Store) migrateRouteLocked(route model.RouteConfig) (model.RouteConfig, 
 		var err error
 		listener, err = s.addListenerLocked(listener)
 		if err != nil {
-			return route, err
+			return err
 		}
 	}
 
+	poolID := "pool-" + resourceIDPart(route.ID)
+	if findBackendPool(s.backendPools, poolID) != nil {
+		poolID = nextID(poolID)
+	}
 	pool := model.BackendPool{
-		ID:     uniqueID("pool-"+resourceIDPart(route.ID), backendPoolIDs(s.backendPools)),
+		ID:     poolID,
 		Name:   route.ID + " backends",
 		Source: "compatibility",
 	}
@@ -414,19 +400,19 @@ func (s *Store) migrateRouteLocked(route model.RouteConfig) (model.RouteConfig, 
 	for index, upstream := range route.Upstreams {
 		parsed, err := url.Parse(strings.TrimSpace(upstream.URL))
 		if err != nil || parsed.Hostname() == "" {
-			return route, fmt.Errorf("upstream url %q is invalid", upstream.URL)
+			return fmt.Errorf("upstream url %q is invalid", upstream.URL)
 		}
 		scheme := strings.ToLower(parsed.Scheme)
 		if backendProtocol == "" {
 			backendProtocol = scheme
 		} else if backendProtocol != scheme {
-			return route, fmt.Errorf("all upstreams must use the same http or https scheme")
+			return fmt.Errorf("all upstreams must use the same http or https scheme")
 		}
 		port := defaultPort(scheme)
 		if parsed.Port() != "" {
 			parsedPort, err := strconv.Atoi(parsed.Port())
 			if err != nil {
-				return route, fmt.Errorf("upstream url %q has an invalid port", upstream.URL)
+				return fmt.Errorf("upstream url %q has an invalid port", upstream.URL)
 			}
 			port = parsedPort
 		}
@@ -451,7 +437,7 @@ func (s *Store) migrateRouteLocked(route model.RouteConfig) (model.RouteConfig, 
 	}
 	pool, err := s.addBackendPoolLocked(pool)
 	if err != nil {
-		return route, err
+		return err
 	}
 	rule := model.RoutingRule{
 		ID:              route.ID,
@@ -470,18 +456,8 @@ func (s *Store) migrateRouteLocked(route model.RouteConfig) (model.RouteConfig, 
 		Source:          sourceOr(route.Source, "explicit"),
 		LastError:       route.LastError,
 	}
-	if _, err := s.addRoutingRuleLocked(rule); err != nil {
-		return route, err
-	}
-	if err := s.rebuildRoutesLocked(); err != nil {
-		return route, err
-	}
-	for _, compiled := range s.routes {
-		if compiled.ID == route.ID {
-			return compiled, nil
-		}
-	}
-	return route, fmt.Errorf("route %q was not compiled", route.ID)
+	_, err = s.addRoutingRuleLocked(rule)
+	return err
 }
 
 func (s *Store) addListenerLocked(listener model.Listener) (model.Listener, error) {
@@ -546,7 +522,7 @@ func (s *Store) addRoutingRuleLocked(rule model.RoutingRule) (model.RoutingRule,
 	if rule.Source == "" {
 		rule.Source = "explicit"
 	}
-	if err := s.validateRoutingRuleLocked(rule, ""); err != nil {
+	if err := validateRoutingRule(rule); err != nil {
 		return rule, err
 	}
 	for _, existing := range s.routingRules {
@@ -610,22 +586,16 @@ func (s *Store) normalizeResourcesLocked() error {
 			return fmt.Errorf("routing rule id %q already exists", s.routingRules[index].ID)
 		}
 		ruleIDs[s.routingRules[index].ID] = struct{}{}
-		if err := s.validateRoutingRuleLocked(s.routingRules[index], s.routingRules[index].ID); err != nil {
+		if err := validateRoutingRule(s.routingRules[index]); err != nil {
 			return fmt.Errorf("routing rule %q: %w", s.routingRules[index].ID, err)
 		}
 	}
 	return nil
 }
 
-func (s *Store) validateRoutingRuleLocked(rule model.RoutingRule, replacingID string) error {
+func validateRoutingRule(rule model.RoutingRule) error {
 	if rule.Name == "" {
 		return fmt.Errorf("routing rule name is required")
-	}
-	if rule.ListenerID == "" || findListener(s.listeners, rule.ListenerID) == nil {
-		return fmt.Errorf("listener id %q not found", rule.ListenerID)
-	}
-	if rule.BackendPoolID == "" || findBackendPool(s.backendPools, rule.BackendPoolID) == nil {
-		return fmt.Errorf("backend pool id %q not found", rule.BackendPoolID)
 	}
 	if rule.BackendPort < 1 || rule.BackendPort > 65535 {
 		return fmt.Errorf("backendPort must be between 1 and 65535")
@@ -641,25 +611,35 @@ func (s *Store) validateRoutingRuleLocked(rule model.RoutingRule, replacingID st
 	if err := validateExposure(rule.Exposure); err != nil {
 		return err
 	}
-	if err := validateRouteSecurity(rule.Security); err != nil {
-		return err
-	}
-	for _, existing := range s.routingRules {
-		if existing.ID != replacingID && existing.ListenerID == rule.ListenerID && existing.PathPrefix == rule.PathPrefix {
-			return fmt.Errorf("routing rule for listener %q and path %q already exists", rule.ListenerID, rule.PathPrefix)
-		}
-	}
-	return nil
+	return validateRouteSecurity(rule.Security)
 }
 
 func (s *Store) rebuildRoutesLocked() error {
+	listeners := make(map[string]*model.Listener, len(s.listeners))
+	for i := range s.listeners {
+		listeners[s.listeners[i].ID] = &s.listeners[i]
+	}
+	pools := make(map[string]*model.BackendPool, len(s.backendPools))
+	for i := range s.backendPools {
+		pools[s.backendPools[i].ID] = &s.backendPools[i]
+	}
+	type routeKey struct{ listener, path string }
+	seen := make(map[routeKey]bool, len(s.routingRules))
 	routes := make([]model.RouteConfig, 0, len(s.routingRules))
 	for _, rule := range s.routingRules {
-		listener := findListener(s.listeners, rule.ListenerID)
-		pool := findBackendPool(s.backendPools, rule.BackendPoolID)
-		if listener == nil || pool == nil {
-			return fmt.Errorf("routing rule %q references missing resources", rule.ID)
+		listener := listeners[rule.ListenerID]
+		if listener == nil {
+			return fmt.Errorf("listener id %q not found", rule.ListenerID)
 		}
+		pool := pools[rule.BackendPoolID]
+		if pool == nil {
+			return fmt.Errorf("backend pool id %q not found", rule.BackendPoolID)
+		}
+		key := routeKey{rule.ListenerID, rule.PathPrefix}
+		if seen[key] {
+			return fmt.Errorf("routing rule for listener %q and path %q already exists", rule.ListenerID, rule.PathPrefix)
+		}
+		seen[key] = true
 		upstreams := make([]model.UpstreamTarget, 0, len(pool.Targets))
 		for _, target := range pool.Targets {
 			port := rule.BackendPort
@@ -936,21 +916,6 @@ func resourceIDPart(value string) string {
 		return "resource"
 	}
 	return value
-}
-
-func uniqueID(candidate string, existing map[string]struct{}) string {
-	if _, ok := existing[candidate]; !ok {
-		return candidate
-	}
-	return nextID(candidate)
-}
-
-func backendPoolIDs(pools []model.BackendPool) map[string]struct{} {
-	ids := make(map[string]struct{}, len(pools))
-	for _, pool := range pools {
-		ids[pool.ID] = struct{}{}
-	}
-	return ids
 }
 
 func findListener(listeners []model.Listener, id string) *model.Listener {

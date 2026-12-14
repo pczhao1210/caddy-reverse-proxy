@@ -216,7 +216,11 @@ func (s *Store) Load() error {
 	} else {
 		migrated = true
 		for _, route := range payload.Routes {
-			if _, err := s.migrateRouteLocked(route); err != nil {
+			if err := prepareCompatibilityRoute(&route); err != nil {
+				s.restoreLocked(snapshot)
+				return fmt.Errorf("migrate route %q: %w", route.ID, err)
+			}
+			if err := s.appendCompatibilityResourcesLocked(route); err != nil {
 				s.restoreLocked(snapshot)
 				return fmt.Errorf("migrate route %q: %w", route.ID, err)
 			}
@@ -310,11 +314,11 @@ func (s *Store) SetRuntimeStatus(statuses []model.RouteHealthStatus) {
 }
 
 func (s *Store) Add(route model.RouteConfig) (model.RouteConfig, error) {
-	return s.addCompatibilityRoute(route)
+	return s.saveCompatibilityRoute(route, false)
 }
 
 func (s *Store) Replace(route model.RouteConfig) (model.RouteConfig, error) {
-	return s.replaceCompatibilityRoute(route)
+	return s.saveCompatibilityRoute(route, true)
 }
 
 func (s *Store) Delete(id string) error {

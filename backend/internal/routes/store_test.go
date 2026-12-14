@@ -477,6 +477,28 @@ func TestLoadMigratesLegacyRouteIntoRoutingResources(t *testing.T) {
 	}
 }
 
+func TestBatchMigrationKeepsSharedListenerAndDistinctPoolReferences(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "routes.json")
+	data := []byte(`{"routes":[
+	  {"id":"site.a","host":"app.example.test","upstreams":[{"url":"http://one:8080"}]},
+	  {"id":"site_a","host":"app.example.test","pathPrefix":"/api","upstreams":[{"url":"https://two:9443"}]}
+	]}`)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		s := NewStore(path)
+		if err := s.Load(); err != nil {
+			t.Fatal(err)
+		}
+		got := s.AppliedSnapshot().Routes
+		if len(got) != 2 || got[0].ListenerID != got[1].ListenerID || got[0].BackendPoolID == got[1].BackendPoolID ||
+			got[0].Upstreams[0].URL != "http://one:8080" || got[1].Upstreams[0].URL != "https://two:9443" {
+			t.Fatal("migration changed endpoint order or upstream references")
+		}
+	}
+}
+
 func TestRoutingResourcesCompilePersistAndProtectReferences(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "routes.json")
 	store := NewStore(path)

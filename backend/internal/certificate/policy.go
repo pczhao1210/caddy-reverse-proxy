@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/aidockerfarm/gateway/internal/hostname"
 )
 
 type Policy struct {
@@ -74,13 +76,16 @@ func ParsePolicy(data []byte, storageDirectory string) (Policy, error) {
 			return Policy{}, fmt.Errorf("dynamic certificate management requires operator review")
 		}
 	}
-	for index, subject := range policy.ManagedSubjects {
-		policy.ManagedSubjects[index] = normalizeName(subject)
-		if !safeIdentifier(policy.ManagedSubjects[index]) {
+	// Keep explicit subjects even when automatic HTTPS would use a wildcard.
+	subjects := make(map[string]bool, len(policy.ManagedSubjects))
+	for _, subject := range policy.ManagedSubjects {
+		subject = normalizeName(subject)
+		if !safeIdentifier(subject) {
 			return Policy{}, fmt.Errorf("invalid runtime certificate subject")
 		}
+		subjects[subject] = true
 	}
-	explicit := append([]string(nil), policy.ManagedSubjects...)
+	seenEndpoints := make(map[Endpoint]bool)
 	for _, server := range config.Apps.HTTP.Servers {
 		if len(server.TLS) == 0 {
 			if !server.Automatic.Disabled {
@@ -96,6 +101,13 @@ func ParsePolicy(data []byte, storageDirectory string) (Policy, error) {
 		if len(server.Listen) == 0 {
 			return Policy{}, fmt.Errorf("TLS listener address is missing")
 		}
+		skip := make(map[string]bool)
+		for _, names := range [][]string{server.Automatic.Skip, server.Automatic.SkipCertificates} {
+			for _, name := range names {
+				skip[normalizeName(name)] = true
+			}
+		}
+		seenHosts := make(map[string]bool)
 		for _, route := range server.Routes {
 			if len(route.Match) == 0 {
 				return Policy{}, fmt.Errorf("catch-all TLS routes require operator review")
@@ -114,6 +126,10 @@ func ParsePolicy(data []byte, storageDirectory string) (Policy, error) {
 					if host == "" || strings.ContainsAny(host, "{} /\\") {
 						return Policy{}, fmt.Errorf("invalid runtime certificate hostname")
 					}
+					if seenHosts[host] {
+						continue
+					}
+					seenHosts[host] = true
 					for _, address := range server.Listen {
 						listenHost, port, err := net.SplitHostPort(address)
 						if err != nil {
@@ -128,31 +144,26 @@ func ParsePolicy(data []byte, storageDirectory string) (Policy, error) {
 						if addressIP := net.ParseIP(listenHost); addressIP == nil || !addressIP.IsLoopback() {
 							return Policy{}, fmt.Errorf("non-loopback TLS listener requires operator review")
 						}
-						policy.Endpoints = append(policy.Endpoints, Endpoint{Address: net.JoinHostPort(listenHost, port), Host: host})
+						endpoint := Endpoint{Address: net.JoinHostPort(listenHost, port), Host: host}
+						if !seenEndpoints[endpoint] {
+							seenEndpoints[endpoint] = true
+							policy.Endpoints = append(policy.Endpoints, endpoint)
+						}
 					}
-					if !server.Automatic.Disabled && !server.Automatic.DisableCertificates && !slices.Contains(server.Automatic.Skip, host) && !slices.Contains(server.Automatic.SkipCertificates, host) {
-						policy.ManagedSubjects = append(policy.ManagedSubjects, host)
+					if !server.Automatic.Disabled && !server.Automatic.DisableCertificates && !skip[host] && !subjects[host] {
+						subjects[host] = false
 					}
 				}
 			}
 		}
 	}
-	allSubjects := append([]string(nil), policy.ManagedSubjects...)
 	policy.ManagedSubjects = nil
-	for _, subject := range allSubjects {
-		subject = normalizeName(subject)
-		covered := false
-		for _, wildcard := range allSubjects {
-			if normalizeName(wildcard) != subject && Covers(wildcard, subject) {
-				covered = true
-			}
-		}
-		if !covered || slices.Contains(explicit, subject) {
+	for subject, explicit := range subjects {
+		if _, covered := subjects[hostname.WildcardFor(subject)]; !covered || explicit {
 			policy.ManagedSubjects = append(policy.ManagedSubjects, subject)
 		}
 	}
 	slices.Sort(policy.ManagedSubjects)
-	policy.ManagedSubjects = slices.Compact(policy.ManagedSubjects)
 	return policy, nil
 }
 
@@ -161,12 +172,7 @@ func Covers(subject, host string) bool {
 	if subject == host {
 		return true
 	}
-	if !strings.HasPrefix(subject, "*.") || strings.HasPrefix(host, "*.") {
-		return false
-	}
-	suffix := strings.TrimPrefix(subject, "*")
-	prefix, found := strings.CutSuffix(host, suffix)
-	return found && prefix != "" && !strings.Contains(prefix, ".")
+	return subject != "" && hostname.WildcardFor(host) == subject
 }
 
 func Classify(snapshot *Snapshot, policy Policy) {
@@ -195,5 +201,5 @@ func Classify(snapshot *Snapshot, policy Policy) {
 }
 
 func normalizeName(name string) string {
-	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(name)), ".")
+	return hostname.Normalize(name)
 }

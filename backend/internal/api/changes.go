@@ -172,7 +172,13 @@ func (s *Server) handlePreview(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "mode must be apply or rollback")
 		return
 	}
+	release := s.beginMutation(w, r, nil)
+	if release == nil {
+		return
+	}
+	defer release()
 	p, _, err := s.preview(mode, s.configurationImportDraftSnapshot())
+	release()
 	if err != nil {
 		writeError(w, http.StatusConflict, err.Error())
 		return
@@ -186,9 +192,11 @@ func (s *Server) handleReviewedChange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var request struct{ Mode, ReviewID string }
-	if !decodeJSONBody(w, r, &request) {
+	release := s.beginMutation(w, r, &request)
+	if release == nil {
 		return
 	}
+	defer release()
 	discard := r.URL.Path == "/api/changes/discard"
 	if request.ReviewID == "" || (request.Mode != "apply" && (request.Mode != "rollback" || discard)) {
 		writeError(w, http.StatusBadRequest, "expected reviewId and a valid change mode")
@@ -219,12 +227,12 @@ func (s *Server) handleReviewedChange(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]bool{"discarded": true, "pendingApply": s.store.Pending()})
 		return
 	}
-	result := s.publishSnapshot(r.Context(), request.Mode, target, draft)
+	result := s.publishSnapshot(r.Context(), request.Mode, target, draft, release)
 	s.audit("routing."+request.Mode, map[string]any{"revision": target.Revision, "committed": result.Committed})
 	writeJSON(w, http.StatusOK, result)
 }
 
-func (s *Server) publishSnapshot(ctx context.Context, mode string, target routes.Snapshot, draft *configurationImportDraft) model.ReconcileResult {
+func (s *Server) publishSnapshot(ctx context.Context, mode string, target routes.Snapshot, draft *configurationImportDraft, release func()) model.ReconcileResult {
 	var candidate *model.AppConfig
 	commit := s.persistConfigurationImport
 	if draft != nil {
@@ -234,7 +242,7 @@ func (s *Server) publishSnapshot(ctx context.Context, mode string, target routes
 		commit = s.store.CommitRollback
 	}
 	previousRevision := s.store.AppliedSnapshot().Revision
-	result := s.reconciler.SyncSnapshot(ctx, candidate, target, func(snapshot routes.Snapshot) error {
+	return s.reconciler.SyncSnapshot(ctx, candidate, target, func(snapshot routes.Snapshot) error {
 		if err := commit(snapshot); err != nil {
 			return err
 		}
@@ -243,12 +251,10 @@ func (s *Server) publishSnapshot(ctx context.Context, mode string, target routes
 			s.invalidateCertificateSampleLocked()
 			s.mu.Unlock()
 		}
+		s.clearRoutingChangesPending()
+		release()
 		return nil
 	})
-	if result.Committed {
-		s.clearRoutingChangesPending()
-	}
-	return result
 }
 
 func (s *Server) handleRetryApplied(w http.ResponseWriter, r *http.Request) {
@@ -256,5 +262,10 @@ func (s *Server) handleRetryApplied(w http.ResponseWriter, r *http.Request) {
 		methodNotAllowed(w)
 		return
 	}
+	release := s.beginMutation(w, r, nil)
+	if release == nil {
+		return
+	}
+	release()
 	writeJSON(w, http.StatusOK, s.reconciler.SyncWithoutPendingRoutingChanges(r.Context()))
 }

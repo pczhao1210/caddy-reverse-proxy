@@ -178,22 +178,30 @@ func (s *Server) Handler() http.Handler {
 	apiMux.HandleFunc("/api/logs", s.handleLogs)
 	root.Handle("/api/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		// Reject unauthenticated requests before they can contend for the mutation
-		// lock, then authenticate again with the latest snapshot after acquiring it
-		// so a concurrently rotated token cannot be used for a queued mutation.
-		auth.Middleware(s.configSnapshot().Auth, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.URL.Path != "/api/changes" {
-				apiMux.ServeHTTP(w, r)
-				return
-			}
-			s.mutationMu.Lock()
-			defer s.mutationMu.Unlock()
-			auth.Middleware(s.configSnapshot().Auth, apiMux).ServeHTTP(w, r)
-		})).ServeHTTP(w, r)
+		auth.Middleware(s.configSnapshot().Auth, apiMux).ServeHTTP(w, r)
 	}))
 
 	root.Handle("/", uiassets.Handler())
 	return withSecurityHeaders(root)
+}
+
+// Read request bodies before locking, then recheck credentials after waiting.
+// The commit callback can release early; the deferred release covers failures.
+func (s *Server) beginMutation(w http.ResponseWriter, r *http.Request, body any) func() {
+	if body != nil && !decodeJSONBody(w, r, body) {
+		return nil
+	}
+	s.mutationMu.Lock()
+	if !auth.Authorize(s.configSnapshot().Auth, w, r) {
+		s.mutationMu.Unlock()
+		return nil
+	}
+	if err := r.Context().Err(); err != nil {
+		s.mutationMu.Unlock()
+		writeError(w, http.StatusRequestTimeout, err.Error())
+		return nil
+	}
+	return sync.OnceFunc(s.mutationMu.Unlock)
 }
 
 func withSecurityHeaders(next http.Handler) http.Handler {
@@ -308,7 +316,12 @@ func (s *Server) handleRoutes(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"routes": s.store.List()})
 	case http.MethodPost:
 		var route model.RouteConfig
-		if !decodeJSONBody(w, r, &route) || s.rejectManagementPort(w, route.ListenerPort) {
+		release := s.beginMutation(w, r, &route)
+		if release == nil {
+			return
+		}
+		defer release()
+		if s.rejectManagementPort(w, route.ListenerPort) {
 			return
 		}
 		created, err := s.store.Add(route)
@@ -333,7 +346,12 @@ func (s *Server) handleRouteByID(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPut:
 		var route model.RouteConfig
-		if !decodeJSONBody(w, r, &route) || s.rejectManagementPort(w, route.ListenerPort) {
+		release := s.beginMutation(w, r, &route)
+		if release == nil {
+			return
+		}
+		defer release()
+		if s.rejectManagementPort(w, route.ListenerPort) {
 			return
 		}
 		route.ID = id
@@ -346,6 +364,11 @@ func (s *Server) handleRouteByID(w http.ResponseWriter, r *http.Request) {
 		s.markRoutingChangesPending()
 		writeJSON(w, http.StatusOK, map[string]any{"route": updated, "pendingApply": true})
 	case http.MethodDelete:
+		release := s.beginMutation(w, r, nil)
+		if release == nil {
+			return
+		}
+		defer release()
 		if err := s.store.Delete(id); err != nil {
 			writeError(w, http.StatusNotFound, err.Error())
 			return
@@ -452,6 +475,11 @@ func (s *Server) handleBindContainer(w http.ResponseWriter, r *http.Request) {
 		Source:    "explicit",
 		Upstreams: []model.UpstreamTarget{{Name: upstreamName, URL: fmt.Sprintf("%s://%s:%d", scheme, upstreamName, port)}},
 	}
+	release := s.beginMutation(w, r, nil)
+	if release == nil {
+		return
+	}
+	defer release()
 	created, err := s.store.Add(route)
 	if err != nil {
 		status := http.StatusBadRequest
@@ -731,7 +759,12 @@ func (s *Server) handleReconcile(w http.ResponseWriter, r *http.Request) {
 		methodNotAllowed(w)
 		return
 	}
-	writeJSON(w, http.StatusOK, s.publishSnapshot(r.Context(), "apply", s.store.DesiredSnapshot(), s.configurationImportDraftSnapshot()))
+	release := s.beginMutation(w, r, nil)
+	if release == nil {
+		return
+	}
+	defer release()
+	writeJSON(w, http.StatusOK, s.publishSnapshot(r.Context(), "apply", s.store.DesiredSnapshot(), s.configurationImportDraftSnapshot(), release))
 }
 
 func (s *Server) markRoutingChangesPending() {
@@ -759,11 +792,13 @@ func (s *Server) handleCertificate(w http.ResponseWriter, r *http.Request) {
 		certificatePolicy := s.desiredCertificatePolicy(cfg.Gateway.Certificate)
 		writeJSON(w, http.StatusOK, s.certificateResponse(r.Context(), certificateWithAzureDefaults(certificatePolicy, cfg.Azure)))
 	case http.MethodPut:
-		if s.rejectWhileConfigurationImportPending(w) {
+		var cert model.CertificateConfig
+		release := s.beginMutation(w, r, &cert)
+		if release == nil {
 			return
 		}
-		var cert model.CertificateConfig
-		if !decodeJSONBody(w, r, &cert) {
+		defer release()
+		if s.rejectWhileConfigurationImportPending(w) {
 			return
 		}
 		cfg := s.configSnapshot()
@@ -782,7 +817,7 @@ func (s *Server) handleCertificate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		cfg.Gateway.Certificate = cert
-		result, ok := s.commitLiveConfig(w, r, cfg, func() error { return s.certificateStore.Save(cert) })
+		result, ok := s.commitLiveConfig(w, r, cfg, release, func() error { return s.certificateStore.Save(cert) })
 		if !ok {
 			return
 		}
@@ -798,13 +833,19 @@ func (s *Server) handleCertificateRefresh(w http.ResponseWriter, r *http.Request
 		methodNotAllowed(w)
 		return
 	}
+	release := s.beginMutation(w, r, nil)
+	if release == nil {
+		return
+	}
+	defer release()
 	if s.rejectWhileConfigurationImportPending(w) {
 		return
 	}
 	cert := s.configSnapshot().Gateway.Certificate
 	s.audit("certificate.refresh", map[string]any{"issuer": certificateIssuerName(cert), "emailConfigured": cert.Email != "", "staging": cert.Staging})
+	release()
 	reconcile := s.reconciler.SyncWithoutPendingRoutingChanges(r.Context())
-	writeJSON(w, http.StatusOK, map[string]any{"certificate": s.certificateResponse(r.Context(), cert), "reconcile": reconcile})
+	writeJSON(w, http.StatusOK, map[string]any{"certificate": s.certificateResponse(r.Context(), s.configSnapshot().Gateway.Certificate), "reconcile": reconcile})
 }
 
 func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {

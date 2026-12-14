@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"io"
@@ -1319,6 +1320,47 @@ func TestCertificateAzureDefaultsDoNotOverrideDedicatedValues(t *testing.T) {
 	got := certificateWithAzureDefaults(cert, azure)
 	if got.DNSChallenge.Azure.SubscriptionID != "certificate-subscription" || got.DNSChallenge.Azure.ResourceGroup != "certificate-rg" || got.DNSChallenge.Azure.Authentication != "appregistration" {
 		t.Fatalf("certificate defaults overwrote dedicated values: %#v", got.DNSChallenge.Azure)
+	}
+}
+
+func TestSlowRequestBodyDoesNotBlockRotationOrRetainOldAuthorization(t *testing.T) {
+	cfg := settingsTestConfig()
+	store := routes.NewStore("")
+	handler := NewServer(Options{Config: cfg, Store: store, SettingsStore: &testSettingsStore{}, Reconciler: &testCertificateReconciler{}}).Handler()
+	reader, writer := io.Pipe()
+	defer writer.Close()
+	defer reader.Close()
+	request := authenticatedRequest("POST", "/api/listeners", "", cfg.Auth.AdminToken)
+	request.Body = reader
+	done := make(chan int, 1)
+	go func() {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		done <- response.Code
+	}()
+	if _, err := io.WriteString(writer, `{"hostname":"edit.example.test"}`); err != nil {
+		t.Fatal(err)
+	}
+	rotated := make(chan int, 1)
+	go func() {
+		response := httptest.NewRecorder()
+		body := `{"deploymentMode":"container-socket","adminToken":"` + rand.Text() + rand.Text() + `"}`
+		handler.ServeHTTP(response, authenticatedRequest("PUT", "/api/settings/system", body, cfg.Auth.AdminToken))
+		rotated <- response.Code
+	}()
+	select {
+	case code := <-rotated:
+		if code != 200 {
+			t.Fatal("rotation failed", code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("waiting for the request body held the mutation lock")
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if code := <-done; code != 401 || store.Pending() {
+		t.Fatalf("queued mutation was not rechecked: %d", code)
 	}
 }
 

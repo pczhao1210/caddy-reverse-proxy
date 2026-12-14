@@ -11,21 +11,26 @@ import (
 
 func Middleware(cfg model.AuthConfig, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !cfg.Required {
+		if Authorize(cfg, w, r) {
 			next.ServeHTTP(w, r)
-			return
 		}
-		if !tokensConfigured(cfg) {
-			writeAuthError(w, http.StatusServiceUnavailable, "admin token is not configured")
-			return
-		}
-		provided := tokenFromRequest(r)
-		if provided == "" || !tokenAllowed(cfg, provided) {
-			writeAuthError(w, http.StatusUnauthorized, "invalid admin token")
-			return
-		}
-		next.ServeHTTP(w, r)
 	})
+}
+
+func Authorize(cfg model.AuthConfig, w http.ResponseWriter, r *http.Request) bool {
+	if !cfg.Required {
+		return true
+	}
+	if !tokensConfigured(cfg) {
+		writeAuthError(w, http.StatusServiceUnavailable, "admin token is not configured")
+		return false
+	}
+	provided := tokenFromRequest(r)
+	if provided == "" || !tokenAllowed(cfg, provided) {
+		writeAuthError(w, http.StatusUnauthorized, "invalid admin token")
+		return false
+	}
+	return true
 }
 
 func tokensConfigured(cfg model.AuthConfig) bool {

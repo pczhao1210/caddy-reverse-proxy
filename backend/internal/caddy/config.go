@@ -3,14 +3,17 @@ package caddy
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 
+	"github.com/aidockerfarm/gateway/internal/hostname"
 	"github.com/aidockerfarm/gateway/internal/model"
 )
 
@@ -115,6 +118,8 @@ func (r *Renderer) Render(input []model.RouteConfig) ([]byte, error) {
 	type redirectKey struct{ host, path string }
 	type redirectTarget struct{ index, port int }
 	targets := make(map[redirectKey]redirectTarget)
+	subjects := certificateSubjectSet(cfg.Gateway.Certificate.Subjects)
+	skippedHosts := make(map[string]map[string]bool)
 	for _, route := range routeList {
 		if !route.Enabled {
 			continue
@@ -140,14 +145,11 @@ func (r *Renderer) Render(input []model.RouteConfig) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		if protocol == "https" && wildcardCertificateCoversHost(cfg.Gateway.Certificate.Subjects, route.Host) {
-			automatic, _ := server["automatic_https"].(map[string]any)
-			if automatic == nil {
-				automatic = map[string]any{}
-				server["automatic_https"] = automatic
+		if protocol == "https" && subjects[hostname.WildcardFor(route.Host)] {
+			if skippedHosts[address] == nil {
+				skippedHosts[address] = make(map[string]bool)
 			}
-			skipped, _ := automatic["skip_certificates"].([]string)
-			automatic["skip_certificates"] = appendUnique(skipped, route.Host)
+			skippedHosts[address][route.Host] = true
 		}
 		entries, err := renderRoute(route, cfg.Auth, cfg.Security, cfg.Gateway.InternalSourceRanges)
 		if err != nil {
@@ -188,6 +190,10 @@ func (r *Renderer) Render(input []model.RouteConfig) ([]byte, error) {
 				"handle": []any{map[string]any{"handler": "static_response", "status_code": 308, "headers": map[string]any{"Location": []string{location + "{http.request.uri}"}}}},
 			}
 		}
+	}
+	for address, hosts := range skippedHosts {
+		automatic := servers[address].(map[string]any)["automatic_https"].(map[string]any)
+		automatic["skip_certificates"] = slices.Sorted(maps.Keys(hosts))
 	}
 	if len(redirects) > 0 {
 		server := servers[cfg.Gateway.HTTPListen].(map[string]any)
@@ -248,37 +254,27 @@ func listenerAddressesOverlap(left, right string) bool {
 	return leftPort == rightPort && (leftHost == rightHost || leftHost == "" || rightHost == "" || leftHost == "0.0.0.0" || rightHost == "0.0.0.0" || leftHost == "::" || rightHost == "::")
 }
 
-func wildcardCertificateCoversHost(subjects []string, host string) bool {
-	host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
-	if host == "" || strings.HasPrefix(host, "*.") {
-		return false
-	}
-
+func certificateSubjectSet(subjects []string) map[string]bool {
+	set := make(map[string]bool, len(subjects))
 	for _, subject := range subjects {
-		subject = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(subject)), ".")
-		if !strings.HasPrefix(subject, "*.") {
-			continue
-		}
-		suffix := strings.TrimPrefix(subject, "*.")
-		prefix := strings.TrimSuffix(host, "."+suffix)
-		if prefix != host && prefix != "" && !strings.Contains(prefix, ".") {
-			return true
+		if name := hostname.Normalize(subject); name != "" {
+			set[name] = true
 		}
 	}
-	return false
+	return set
 }
 
 // CertificateSubjects is local automation intent, not the certificate inventory.
 func CertificateSubjects(cfg model.AppConfig, business []model.RouteConfig) []string {
-	subjects := append([]string(nil), cfg.Gateway.Certificate.Subjects...)
+	explicit := certificateSubjectSet(cfg.Gateway.Certificate.Subjects)
+	subjects := maps.Clone(explicit)
 	for _, route := range cfg.Control.CloudRoutes(business) {
 		if route.Enabled && (route.ListenerProtocol == "https" || route.ListenerProtocol == "" && route.HTTPS) &&
-			!wildcardCertificateCoversHost(cfg.Gateway.Certificate.Subjects, route.Host) {
-			subjects = appendUnique(subjects, strings.TrimSuffix(strings.ToLower(route.Host), "."))
+			!explicit[hostname.WildcardFor(route.Host)] {
+			subjects[hostname.Normalize(route.Host)] = true
 		}
 	}
-	sort.Strings(subjects)
-	return subjects
+	return slices.Sorted(maps.Keys(subjects))
 }
 
 func renderRoute(route model.RouteConfig, auth model.AuthConfig, security model.SecurityConfig, internalSourceRanges []string) ([]map[string]any, error) {

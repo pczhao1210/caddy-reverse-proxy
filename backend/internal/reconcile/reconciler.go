@@ -181,11 +181,14 @@ func (r *Reconciler) sync(ctx context.Context, preservePendingRoutes bool, candi
 		r.UpdateConfig(*candidate)
 	}
 	cfg := r.configSnapshot()
-	snapshot := r.store.DesiredSnapshot()
-	if preservePendingRoutes {
+	var snapshot routes.Snapshot
+	switch {
+	case preservePendingRoutes:
 		snapshot = previous
-	} else if target != nil {
+	case target != nil:
 		snapshot = *target
+	default:
+		snapshot = r.store.DesiredSnapshot()
 	}
 	explicitRoutes := snapshot.Routes
 	result := model.ReconcileResult{StartedAt: started, Profile: string(cfg.Profile), ExplicitRoutes: len(explicitRoutes)}

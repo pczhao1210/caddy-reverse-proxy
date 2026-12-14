@@ -123,6 +123,18 @@ func TestParseActiveCertificatePolicy(t *testing.T) {
 	}
 }
 
+func TestPolicyDeduplicatesRoutesWithoutLosingExplicitSubjectsOrPorts(t *testing.T) {
+	config := `{"storage":{"module":"file_system","root":"/data/caddy"},"apps":{
+	  "tls":{"certificates":{"automate":["*.example.com","explicit.example.com"]}},
+	  "http":{"servers":{"https":{"listen":[":443","127.0.0.1:443",":8443"],"tls_connection_policies":[{}],
+	    "routes":[{"match":[{"host":["app.example.com","EXPLICIT.example.com"]}]},
+	              {"match":[{"host":["app.example.com."]},{"host":["app.example.com"]}]}]}}}}}`
+	policy, err := ParsePolicy([]byte(config), "/data/caddy")
+	if err != nil || len(policy.Endpoints) != 4 || fmt.Sprint(policy.ManagedSubjects) != "[*.example.com explicit.example.com]" {
+		t.Fatalf("policy=%+v, error=%v", policy, err)
+	}
+}
+
 func TestArchiveCertificateDirectory(t *testing.T) {
 	for _, mode := range []string{"history", "managed", "stale", "extra-file", "symlink", "locked", "missing-key", "path-id", "directory-symlink"} {
 		t.Run(mode, func(t *testing.T) {

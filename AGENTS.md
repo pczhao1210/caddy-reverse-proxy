@@ -22,6 +22,7 @@ The shipped image runs a Go control plane, an embedded Alpine.js UI, and a manag
 
 ## Change Workflow
 
+- Do not add `Co-authored-by: Copilot` or any other Copilot co-author trailer to commits in this repository.
 - Inspect the owning implementation and nearby tests before editing. Prefer existing helpers and test files over new abstractions or dependencies.
 - Format touched Go files with `gofmt`. Preserve the existing Go, POSIX shell, and plain JavaScript conventions; do not introduce a frontend framework or package toolchain for incidental UI changes.
 - Add focused regression coverage for changed behavior. Run the smallest relevant check first, then expand verification for shared contracts or user-facing workflows.

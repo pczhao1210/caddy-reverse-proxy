@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -144,21 +143,12 @@ func (m *Manager) waitForAdmin(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	endpoint := admin.baseURL + "/config/"
-	client := admin.httpClient(250 * time.Millisecond)
-	defer client.CloseIdleConnections()
+	client := &Client{endpoint: admin.baseURL, http: admin.httpClient(time.Second)}
+	defer client.http.CloseIdleConnections()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-		if err != nil {
-			return err
-		}
-		response, err := client.Do(request)
-		if err == nil {
-			_ = response.Body.Close()
-			if response.StatusCode < 500 {
-				return nil
-			}
+		if _, err = client.Config(ctx); err == nil {
+			return nil
 		}
 		select {
 		case <-ctx.Done():
@@ -166,7 +156,7 @@ func (m *Manager) waitForAdmin(ctx context.Context) error {
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
-	return fmt.Errorf("caddy admin endpoint %s was not ready", m.cfg.CaddyAdminEndpoint)
+	return fmt.Errorf("caddy admin endpoint %s was not ready: %w", m.cfg.CaddyAdminEndpoint, err)
 }
 
 // A socket left behind by an unclean exit would make Caddy fail to bind.

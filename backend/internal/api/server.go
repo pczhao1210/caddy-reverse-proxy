@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -209,7 +210,8 @@ func withSecurityHeaders(next http.Handler) http.Handler {
 const maxJSONRequestBytes = 1 << 20
 
 func decodeJSONBody(w http.ResponseWriter, r *http.Request, destination any) bool {
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSONRequestBytes)).Decode(destination); err != nil {
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSONRequestBytes))
+	if err := decodeOne(decoder, destination); err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
 			writeError(w, http.StatusRequestEntityTooLarge, "request body exceeds the 1 MiB limit")
@@ -219,6 +221,21 @@ func decodeJSONBody(w http.ResponseWriter, r *http.Request, destination any) boo
 		return false
 	}
 	return true
+}
+
+func decodeOne(decoder *json.Decoder, destination any) error {
+	if err := decoder.Decode(destination); err != nil {
+		return err
+	}
+	var extra json.RawMessage
+	switch err := decoder.Decode(&extra); err {
+	case io.EOF:
+		return nil
+	case nil:
+		return errors.New("expected a single JSON value")
+	default:
+		return err
+	}
 }
 
 func (s *Server) handleLive(w http.ResponseWriter, r *http.Request) {

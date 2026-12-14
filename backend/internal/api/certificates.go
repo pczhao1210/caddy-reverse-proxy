@@ -37,7 +37,7 @@ func (s *Server) handleCertificateArchive(w http.ResponseWriter, r *http.Request
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&request); err != nil || !request.Confirm || len(request.ID) != 64 || len(request.Fingerprint) != 64 {
+	if err := decodeOne(decoder, &request); err != nil || !request.Confirm || len(request.ID) != 64 || len(request.Fingerprint) != 64 {
 		writeError(w, http.StatusBadRequest, "certificate ID, fingerprint and explicit confirmation are required")
 		return
 	}

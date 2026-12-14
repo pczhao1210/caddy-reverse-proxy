@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -135,21 +136,12 @@ func main() {
 		MaxHeaderBytes: 64 << 10,
 	}
 
-	go func() {
-		logger.Info("management server listening", "addr", cfg.Control.Listen, "profile", cfg.Profile)
-		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			logger.Error("management server failed", "error", err)
-			stop()
-		}
-	}()
-
-	var runtimeErr error
-	select {
-	case <-ctx.Done():
-	case runtimeErr = <-manager.Done():
-		logger.Error("required caddy runtime exited; shutting down", "error", runtimeErr)
-		stop()
+	logger.Info("starting management server", "addr", cfg.Control.Listen, "profile", cfg.Profile)
+	runtimeErr := supervise(ctx, server, manager.Done())
+	if runtimeErr != nil {
+		logger.Error("gateway service failed; shutting down", "error", runtimeErr)
 	}
+	stop()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := server.Shutdown(shutdownCtx); err != nil {
@@ -158,5 +150,21 @@ func main() {
 	if runtimeErr != nil {
 		manager.Stop()
 		os.Exit(1)
+	}
+}
+
+func supervise(ctx context.Context, server *http.Server, caddyDone <-chan error) error {
+	serverDone := make(chan error, 1)
+	go func() { serverDone <- server.ListenAndServe() }()
+	select {
+	case <-ctx.Done():
+		return nil
+	case err := <-serverDone:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return fmt.Errorf("management server: %w", err)
+	case err := <-caddyDone:
+		return fmt.Errorf("required Caddy runtime exited: %w", err)
 	}
 }

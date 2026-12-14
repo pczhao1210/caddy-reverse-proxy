@@ -2524,7 +2524,7 @@ document.addEventListener('alpine:init', () => {
       if (this.isAccessLog(entry)) return true;
       if (source === 'gateway/reconcile') return ['error', 'warn', 'warning'].includes(String(entry.level || '').toLowerCase());
       if (source !== 'audit') return false;
-      return /^(route\.|listener\.|backend-pool\.|routing-rule\.|reconcile\.|configuration\.import\.)/.test(String(entry.message || ''));
+      return /^(route\.|routing\.|listener\.|backend-pool\.|routing-rule\.|reconcile\.|configuration\.import\.)/.test(String(entry.message || ''));
     },
 
     filteredLogEntries() {
@@ -2532,8 +2532,9 @@ document.addEventListener('alpine:init', () => {
       return this.logEntries.filter((entry) => {
         const levelMatches = this.logLevel === 'all' || String(entry.level || 'info').toLowerCase() === this.logLevel;
         const sourceMatches = this.logSource === 'all' || (this.logSource === 'routing' ? this.isRoutingLog(entry) : entry.source === this.logSource);
-        const searchText = `${this.logMessage(entry)} ${entry.source || ''} ${this.logFields(entry.fields)}`.toLowerCase();
-        return levelMatches && sourceMatches && (!query || searchText.includes(query));
+        if (!levelMatches || !sourceMatches) return false;
+        if (!query) return true;
+        return `${this.logMessage(entry)} ${entry.source || ''} ${this.logFields(entry.fields)}`.toLowerCase().includes(query);
       });
     },
 

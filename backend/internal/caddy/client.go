@@ -3,6 +3,7 @@ package caddy
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -53,6 +54,9 @@ func (c *Client) Config(ctx context.Context) ([]byte, error) {
 	data = bytes.TrimSuffix(data, []byte("\n"))
 	if err := checkConfigSize(data); err != nil {
 		return nil, err
+	}
+	if !bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) || !json.Valid(data) {
+		return nil, fmt.Errorf("active Caddy configuration is not a JSON object")
 	}
 	return data, nil
 }

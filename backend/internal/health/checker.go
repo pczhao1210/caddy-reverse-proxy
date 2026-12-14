@@ -26,7 +26,10 @@ func NewChecker(cfg model.HealthConfig) *Checker {
 	if timeout <= 0 {
 		timeout = 3 * time.Second
 	}
-	return &Checker{cfg: cfg, client: &http.Client{Timeout: timeout}}
+	return &Checker{cfg: cfg, client: &http.Client{
+		Timeout:       timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}
 }
 
 func (c *Checker) Check(ctx context.Context, routes []model.RouteConfig) []model.RouteHealthStatus {

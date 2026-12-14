@@ -9,8 +9,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/aidockerfarm/gateway/internal/model"
 )
 
 func TestParseAdminEndpoint(t *testing.T) {
@@ -102,6 +105,25 @@ func TestConfigLimitAllowsFullLoadAndReadback(t *testing.T) {
 	}
 	if err := client.Load(t.Context(), append(payload, ' ')); err == nil {
 		t.Fatal("oversized load reached Admin")
+	}
+}
+
+func TestAdminReadinessWaitsForReadableConfiguration(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch calls.Add(1) {
+		case 1:
+			http.NotFound(w, r)
+		case 2:
+			_, _ = io.WriteString(w, "not JSON")
+		default:
+			_, _ = io.WriteString(w, `{"apps":{}}`)
+		}
+	}))
+	defer server.Close()
+	manager := NewManager(model.GatewayConfig{CaddyAdminEndpoint: server.URL}, nil)
+	if err := manager.waitForAdmin(t.Context()); err != nil || calls.Load() != 3 {
+		t.Fatalf("readiness returned after %d attempts: %v", calls.Load(), err)
 	}
 }
 

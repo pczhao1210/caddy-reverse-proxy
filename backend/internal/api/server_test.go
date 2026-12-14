@@ -149,7 +149,7 @@ func TestCertificateUsageUsesRuntimeNotSavedPolicy(t *testing.T) {
 }
 
 func TestCertificateArchiveAPIGuards(t *testing.T) {
-	for _, mode := range []string{"success", "unauthorized", "unconfirmed", "unknown-runtime", "import-pending"} {
+	for _, mode := range []string{"success", "unauthorized", "unconfirmed", "trailing", "unknown-runtime", "import-pending"} {
 		t.Run(mode, func(t *testing.T) {
 			inspector := &testCertificateInspector{}
 			reconciler := &testCertificateReconciler{runtimeConfig: []byte(`{}`)}
@@ -163,6 +163,9 @@ func TestCertificateArchiveAPIGuards(t *testing.T) {
 				want = http.StatusUnauthorized
 			case "unconfirmed":
 				body = strings.Replace(body, "true", "false", 1)
+				want = http.StatusBadRequest
+			case "trailing":
+				body += "{}"
 				want = http.StatusBadRequest
 			case "unknown-runtime":
 				reconciler.runtimeConfig = nil
@@ -722,6 +725,28 @@ func TestAzurePermissionCheckUsesSubmittedSettings(t *testing.T) {
 	}
 	if !strings.Contains(response.Body.String(), `"granted":true`) {
 		t.Fatalf("permission response = %s", response.Body.String())
+	}
+}
+
+func TestUnchangedModePreservesDockerAndReportsPendingDiscoveryChange(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		cfg := settingsTestConfig()
+		cfg.Docker.Enabled = false
+		desired := appconfig.SettingsFromConfig(cfg)
+		desired.DockerEnabled = &enabled
+		settings := &testSettingsStore{settings: desired, found: true}
+		handler := NewServer(Options{Config: cfg, SettingsStore: settings}).Handler()
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, authenticatedRequest("PUT", "/api/settings/system", `{"deploymentMode":"container-socket","azure":{}}`, cfg.Auth.AdminToken))
+		var response struct {
+			Settings struct{ RestartRequired bool }
+		}
+		if err := json.Unmarshal(res.Body.Bytes(), &response); err != nil || res.Code != 200 {
+			t.Fatalf("save status=%d: %v", res.Code, err)
+		}
+		if settings.settings.DockerEnabled == nil || *settings.settings.DockerEnabled != enabled || response.Settings.RestartRequired != enabled {
+			t.Fatalf("wrong saved discovery or restart state for desired enabled=%t", enabled)
+		}
 	}
 }
 
@@ -1327,6 +1352,27 @@ func TestJSONMutationRejectsOversizedBody(t *testing.T) {
 	handler.ServeHTTP(response, authenticatedRequest(http.MethodPost, "/api/routes", body, cfg.Auth.AdminToken))
 	if response.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("oversized POST status = %d, body = %s", response.Code, response.Body.String())
+	}
+}
+
+func TestJSONMutationChecksEntireBodyBeforeSaving(t *testing.T) {
+	cfg := settingsTestConfig()
+	const body = `{"hostname":"app.example.test","protocol":"http","port":80}`
+	for _, tc := range []struct {
+		tail string
+		want int
+	}{
+		{`{}`, http.StatusBadRequest},
+		{`x`, http.StatusBadRequest},
+		{strings.Repeat(" ", maxJSONRequestBytes-len(body)+1), http.StatusRequestEntityTooLarge},
+		{" \n", http.StatusCreated},
+	} {
+		store := routes.NewStore("")
+		res := httptest.NewRecorder()
+		NewServer(Options{Config: cfg, Store: store}).Handler().ServeHTTP(res, authenticatedRequest("POST", "/api/listeners", body+tc.tail, cfg.Auth.AdminToken))
+		if res.Code != tc.want || store.Pending() != (tc.want == http.StatusCreated) {
+			t.Fatalf("tail length=%d: code=%d pending=%v", len(tc.tail), res.Code, store.Pending())
+		}
 	}
 }
 

@@ -38,6 +38,22 @@ func TestCheckReportsHealthyAndUnhealthyRoutes(t *testing.T) {
 	}
 }
 
+func TestCheckUsesOriginalRedirectStatus(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/ready" {
+			t.Error("probe followed the redirect")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		http.Redirect(w, r, "/login", http.StatusFound)
+	}))
+	defer server.Close()
+	checker := NewChecker(model.HealthConfig{Enabled: true, DefaultPath: "/ready"})
+	if err := checker.checkUpstream(t.Context(), model.UpstreamTarget{URL: server.URL}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCheckBoundsConcurrencyPreservesOrderAndCancels(t *testing.T) {
 	var concurrent atomic.Int32
 	var peak atomic.Int32

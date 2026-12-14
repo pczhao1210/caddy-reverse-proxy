@@ -117,8 +117,10 @@ func (s *Server) handleSystemSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	desiredCandidate := active
 	appconfig.ApplySettings(&desiredCandidate, desired)
-	desiredCandidate.DeploymentMode = request.DeploymentMode
-	desiredCandidate.Docker.Enabled = request.DeploymentMode == model.ModeContainerSocket
+	if request.DeploymentMode != desiredCandidate.DeploymentMode {
+		desiredCandidate.DeploymentMode = request.DeploymentMode
+		desiredCandidate.Docker.Enabled = request.DeploymentMode == model.ModeContainerSocket
+	}
 	desiredCandidate.Azure = request.Azure
 	newToken := strings.TrimSpace(request.AdminToken)
 	if newToken != "" {
@@ -252,7 +254,9 @@ func settingsResponse(active model.AppConfig, desired appconfig.Settings, persis
 		},
 		"adminTokenConfigured": tokenConfigured,
 		"persistenceAvailable": persistenceAvailable,
-		"restartRequired":      desired.DeploymentMode != active.DeploymentMode || !azureSettingsEqual(desired.Azure, active.Azure),
+		"restartRequired": desired.DeploymentMode != active.DeploymentMode ||
+			(desired.DockerEnabled != nil && *desired.DockerEnabled != active.Docker.Enabled) ||
+			!azureSettingsEqual(desired.Azure, active.Azure),
 	}
 }
 

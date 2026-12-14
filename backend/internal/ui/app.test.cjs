@@ -279,6 +279,15 @@ test('bind suggestions only apply to the port they were calculated for', () => {
   assert.equal(app.listenerForm.name, '');
 });
 
+test('default routing activity shows reviewed changes but not unrelated audit events', () => {
+  const { app } = createApp();
+  const routing = ['routing.apply', 'routing.rollback', 'routing.discard'];
+  app.logEntries = [...routing, 'settings.system.update'].map(message => ({ source: 'audit', message }));
+  assert.deepEqual(app.filteredLogEntries().map(entry => entry.message), routing);
+  app.logQuery = 'rollback';
+  assert.deepEqual(app.filteredLogEntries().map(entry => entry.message), ['routing.rollback']);
+});
+
 test('logs refresh runs during other actions and keeps previous entries', async () => {
   const { app } = createApp();
   const previous = [{ time: '2026-01-01T00:00:00Z', source: 'audit', level: 'info', message: 'route.created' }];

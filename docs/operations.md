@@ -341,7 +341,9 @@ For SSH use `ssh -N -L 127.0.0.1:18080:127.0.0.1:8080 user@gateway`; restrict SS
 
 A management hostname requires `auth.required=true` and at least one admin token; rendering fails otherwise. The management route takes precedence over user routes, and user routes for the same hostname are not rendered. Management responses carry anti-framing, `nosniff` and `no-referrer` headers, and JSON request bodies are limited to 1 MiB. Caddy preserves credentials only on its internally generated loopback management proxy. Ordinary protected routes still strip gateway credentials before forwarding to business upstreams. A generic HTTP 503 displays an error without clearing the Console token; 401 requires login again.
 
-HTTP and HTTPS listeners use separate Caddy servers, including custom ports. Conflicting protocols on overlapping endpoints are rejected. HTTPS routes redirect from the default HTTP listener to their actual TLS port, after explicit HTTP routes have been evaluated.
+HTTP and HTTPS listeners use separate Caddy servers, including custom ports. Conflicting protocols on overlapping endpoints are rejected. HTTPS routes redirect from the default HTTP listener to their actual TLS port, after explicit HTTP routes have been evaluated. For identical hosts and paths on multiple TLS ports, the redirect prefers 443, otherwise the lowest port, regardless of rule order.
+
+The compact Caddy configuration must fit the same 8 MiB limit at render, load and readback, including discovered routes. Oversized candidates are rejected before changing Caddy. Check this limit before upgrading unusually large deployments; startup also renders the applied snapshot.
 
 ## Routing UI Semantics
 
@@ -400,7 +402,7 @@ Import accepts only the fixed file set and rejects duplicate, nested, unknown, s
 
 Review the imported routes, settings and certificate policy, then confirm the review. After Caddy accepts the candidate, the gateway atomically replaces each imported file and confirms the applied revision. Returned persistence errors retain the draft for retry and trigger restoration of the previous files and Caddy configuration; a failed restoration is reported explicitly. This is not a crash-atomic transaction across multiple files: keep a backup before import and restore a consistent state set if the process crashes partway through persistence. Certificate issuance starts asynchronously after reload; Apply does not wait for it. Deployment mode and Azure settings still require process restart because their clients and topology are initialized at startup.
 
-The authenticated API equivalents are `GET /api/settings/configuration` for export and `POST /api/settings/configuration` with an `application/zip` body for import. Uploads are limited to 8 MiB compressed and 4 MiB total uncompressed JSON, with a 1 MiB limit per entry.
+The authenticated API equivalents are `GET /api/settings/configuration` for export and `POST /api/settings/configuration` with an `application/zip` body for import. Uploads are limited to 8 MiB compressed and 4 MiB total uncompressed JSON, with a 1 MiB limit per entry. Export captures one consistent snapshot and returns HTTP 409 instead of producing an oversized entry. Failed imports also restore the absence of previously missing settings and certificate files, so environment overrides keep working.
 
 ## Request Security Baseline
 

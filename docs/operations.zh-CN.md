@@ -341,7 +341,9 @@ SSH 示例：`ssh -N -L 127.0.0.1:18080:127.0.0.1:8080 user@gateway`；限制可
 
 启用管理域名要求 `auth.required=true` 且至少配置一个管理员令牌，否则渲染拒绝。管理路由优先于用户路由，同一域名的用户路由不会被渲染。管理端响应带有防嵌入、`nosniff` 和 `no-referrer` Header，JSON 请求体限制为 1 MiB。Caddy 只在内部生成的回环管理代理上保留凭据；普通 protected 业务路由仍在转发前移除网关凭据。Console 遇到普通 HTTP 503 会显示错误并保留令牌；401 才要求重新登录。
 
-HTTP 与 HTTPS 使用独立 Caddy server，包括自定义端口；同一重叠端点的协议冲突会被拒绝。HTTPS 路由从默认 HTTP 入口重定向到实际 TLS 端口，且优先匹配显式 HTTP 路由。
+HTTP 与 HTTPS 使用独立 Caddy server，包括自定义端口；同一重叠端点的协议冲突会被拒绝。HTTPS 路由从默认 HTTP 入口重定向到实际 TLS 端口，且优先匹配显式 HTTP 路由。相同域名、相同路径有多个 TLS 端口时，重定向优先选择 443，否则选择最小端口，与规则顺序无关。
+
+紧凑格式的 Caddy 配置（含发现路由）在渲染、加载和回读时统一限制为 8 MiB，超限候选在变更 Caddy 前被拒绝。大规模部署升级前请确认大小；启动时也会渲染已应用快照。
 
 ## 路由 UI 字段语义
 
@@ -400,7 +402,7 @@ Console 管理的设置会原子保存到 `/data/platform/settings.json`，POSIX
 
 查看导入的路由、设置和证书策略差异后再确认。Caddy 接受候选配置后，网关逐文件原子替换并确认应用版本。返回的持久化错误会保留草稿供重试，并触发旧文件与旧 Caddy 配置恢复；恢复失败会明确报错。这不是跨文件的崩溃原子事务：导入前保留备份，进程在落盘中途崩溃后应恢复一组一致状态。证书申请在重载后异步开始，Apply 不等待签发。Deployment 和 Azure 设置仍需重启进程，相关客户端与拓扑才生效。
 
-对应的认证 API 为：`GET /api/settings/configuration` 导出；以 `application/zip` 请求体调用 `POST /api/settings/configuration` 导入。压缩包上传上限为 8 MiB，解压后 JSON 总计上限为 4 MiB，单文件上限为 1 MiB。
+对应的认证 API 为：`GET /api/settings/configuration` 导出；以 `application/zip` 请求体调用 `POST /api/settings/configuration` 导入。压缩包上传上限为 8 MiB，解压后 JSON 总计上限为 4 MiB，单文件上限为 1 MiB。导出使用同一份一致快照，单文件超限时返回 HTTP 409，不生成不可导入的压缩包。导入失败时，原本不存在的设置和证书文件也会恢复为不存在，避免覆盖环境变量。
 
 ## 请求安全基线
 

@@ -112,6 +112,9 @@ func (r *Renderer) Render(input []model.RouteConfig) ([]byte, error) {
 		}
 	}
 	redirects := make([]any, 0)
+	type redirectKey struct{ host, path string }
+	type redirectTarget struct{ index, port int }
+	targets := make(map[redirectKey]redirectTarget)
 	for _, route := range routeList {
 		if !route.Enabled {
 			continue
@@ -158,18 +161,32 @@ func (r *Renderer) Render(input []model.RouteConfig) ([]byte, error) {
 			if err != nil {
 				return nil, fmt.Errorf("listener %s: %w", address, err)
 			}
+			number, err := strconv.Atoi(port)
+			if err != nil || number < 1 || number > 65535 {
+				return nil, fmt.Errorf("invalid HTTPS redirect port %q", port)
+			}
+			key := redirectKey{strings.ToLower(route.Host), route.PathPrefix}
+			current, exists := targets[key]
+			if exists && (current.port == 443 || number != 443 && current.port <= number) {
+				continue
+			}
+			if !exists {
+				current.index = len(redirects)
+				redirects = append(redirects, nil)
+			}
+			targets[key] = redirectTarget{current.index, number}
 			location := "https://{http.request.host}"
-			if port != "443" {
-				location += ":" + port
+			if number != 443 {
+				location += ":" + strconv.Itoa(number)
 			}
 			match := map[string]any{"host": []string{route.Host}}
 			if route.PathPrefix != "" {
 				match["path"] = routePathMatchers(route.PathPrefix)
 			}
-			redirects = append(redirects, map[string]any{
+			redirects[current.index] = map[string]any{
 				"match": []any{match}, "terminal": true,
 				"handle": []any{map[string]any{"handler": "static_response", "status_code": 308, "headers": map[string]any{"Location": []string{location + "{http.request.uri}"}}}},
-			})
+			}
 		}
 	}
 	if len(redirects) > 0 {
@@ -212,7 +229,14 @@ func (r *Renderer) Render(input []model.RouteConfig) ([]byte, error) {
 		config["apps"].(map[string]any)["tls"] = tlsConfig
 	}
 
-	return json.MarshalIndent(config, "", "  ")
+	data, err := json.Marshal(config)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkConfigSize(data); err != nil {
+		return nil, err
+	}
+	return data, nil
 }
 
 func listenerAddressesOverlap(left, right string) bool {
@@ -314,16 +338,16 @@ func renderRoute(route model.RouteConfig, auth model.AuthConfig, security model.
 	}
 
 	stripHeaders := uniqueHeaderNames(policies)
-	entries := make([]map[string]any, 0, len(securityEntries)+len(policies)+1)
-	entries = append(entries, securityEntries...)
+	// Caddy ORs matcher sets; all successful header policies share the same proxy.
+	matches := make([]any, 0, len(policies))
 	for _, header := range policies {
 		headerMatch := cloneMatch(match)
 		headerMatch["header"] = map[string]any{header.name: []string{header.value}}
-		handler := reverseProxyHandler(upstreams, useTLS, stripHeaders, route.Headers)
-		entries = append(entries, map[string]any{"match": []any{headerMatch}, "handle": proxyHandlers(route, maxRequestBodyBytes, handler), "terminal": true})
+		matches = append(matches, headerMatch)
 	}
-	entries = append(entries, fallback)
-	return entries, nil
+	handler := reverseProxyHandler(upstreams, useTLS, stripHeaders, route.Headers)
+	entry := map[string]any{"match": matches, "handle": proxyHandlers(route, maxRequestBodyBytes, handler), "terminal": true}
+	return append(securityEntries, entry, fallback), nil
 }
 
 func renderSecurityEntries(route model.RouteConfig, security model.SecurityConfig) ([]map[string]any, int64, error) {

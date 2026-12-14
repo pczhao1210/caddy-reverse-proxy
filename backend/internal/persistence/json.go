@@ -31,9 +31,11 @@ func WriteJSON(path string, value any, directoryMode os.FileMode) error {
 func replaceAndSync(path string, data []byte, syncDir func() error) error {
 	// Keep the previous inode available without creating a second named copy
 	// of potentially sensitive state or reading it on every successful save.
-	previous, err := os.Open(path)
+	var previous io.Reader
+	file, err := os.Open(path)
 	if err == nil {
-		defer previous.Close()
+		defer file.Close()
+		previous = file
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -41,21 +43,47 @@ func replaceAndSync(path string, data []byte, syncDir func() error) error {
 		return err
 	}
 	if err := syncDir(); err != nil {
-		var restoreErr error
-		if previous == nil {
-			restoreErr = os.Remove(path)
-		} else {
-			restoreErr = replace(path, previous)
-		}
-		if restoreErr == nil {
-			restoreErr = syncDir()
-		}
-		if restoreErr != nil {
+		if restoreErr := restore(path, previous, syncDir); restoreErr != nil {
 			return fmt.Errorf("sync %s after replacement: %w; previous disk state unconfirmed, manual recovery required: %w", path, err, restoreErr)
 		}
 		return fmt.Errorf("sync %s after replacement (previous state restored): %w", path, err)
 	}
 	return nil
+}
+
+// Backup captures the exact file or its absence for a single multi-file commit.
+func Backup(path string) (func() error, error) {
+	data, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	existed := err == nil
+	return func() error {
+		dir, err := os.Open(filepath.Dir(path))
+		if err != nil {
+			return err
+		}
+		defer dir.Close()
+		var previous io.Reader
+		if existed {
+			previous = bytes.NewReader(data)
+		}
+		if err := restore(path, previous, func() error { return syncDirectory(dir) }); err != nil {
+			return fmt.Errorf("restore %s: %w", path, err)
+		}
+		return nil
+	}, nil
+}
+
+func restore(path string, previous io.Reader, syncDir func() error) error {
+	if previous == nil {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	} else if err := replace(path, previous); err != nil {
+		return err
+	}
+	return syncDir()
 }
 
 func replace(path string, data io.Reader) error {

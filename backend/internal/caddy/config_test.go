@@ -516,12 +516,59 @@ func TestRenderProtectedRouteSkipsAutoHTTPSAndAddsFallback(t *testing.T) {
 		t.Fatalf("automatic_https = %#v", automaticHTTPS)
 	}
 	routes := server["routes"].([]any)
-	if len(routes) != 3 {
-		t.Fatalf("routes length = %d, want 3", len(routes))
+	if len(routes) != 2 {
+		t.Fatalf("routes length = %d, want one shared proxy and one fallback", len(routes))
 	}
-	fallback := renderedHandler(t, routes[2], "static_response")
+	matches := routes[0].(map[string]any)["match"].([]any)
+	if len(matches) != 2 || matches[0].(map[string]any)["header"].(map[string]any)["Authorization"] == nil ||
+		matches[1].(map[string]any)["header"].(map[string]any)["X-Admin-Token"] == nil {
+		t.Fatal("expected both alternative header policies on the proxy")
+	}
+	fallback := renderedHandler(t, routes[1], "static_response")
 	if fallback["handler"] != "static_response" || fallback["status_code"].(float64) != 401 {
 		t.Fatalf("fallback handler = %#v", fallback)
+	}
+}
+
+func TestRedirectsAreIndependentOfRuleOrder(t *testing.T) {
+	renderer := NewRenderer(model.AppConfig{Gateway: model.GatewayConfig{HTTPListen: ":80", HTTPSListen: ":443"}})
+	for _, tc := range []struct {
+		a, b int
+		port string
+	}{{443, 8443, ""}, {443, 144, ""}, {9443, 8443, ":8443"}} {
+		route := model.RouteConfig{Host: "app.example.test", Enabled: true, HTTPS: true, PathPrefix: "/api",
+			Upstreams: []model.UpstreamTarget{{URL: "http://app:80"}}}
+		input := []model.RouteConfig{route, route}
+		input[0].ListenerPort, input[1].ListenerPort = tc.a, tc.b
+		first, err := renderer.Render(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		input[0], input[1] = input[1], input[0]
+		second, err := renderer.Render(input)
+		if err != nil || !bytes.Equal(first, second) {
+			t.Fatalf("redirect depends on rule order: %v", err)
+		}
+		var cfg map[string]any
+		if err := json.Unmarshal(first, &cfg); err != nil {
+			t.Fatal(err)
+		}
+		entries := renderedServer(t, cfg, ":80")["routes"].([]any)
+		if len(entries) != 1 {
+			t.Fatalf("competing redirects: %d", len(entries))
+		}
+		headers := renderedHandler(t, entries[0], "static_response")["headers"].(map[string]any)
+		if got := headers["Location"].([]any)[0]; got != "https://{http.request.host}"+tc.port+"{http.request.uri}" {
+			t.Fatalf("wrong redirect location: %v", got)
+		}
+	}
+}
+
+func TestRejectConfigurationTooLargeForReadback(t *testing.T) {
+	r := NewRenderer(model.AppConfig{Gateway: model.GatewayConfig{HTTPListen: ":80"}})
+	_, err := r.Render([]model.RouteConfig{{Enabled: true, Host: "app.example.test", Name: strings.Repeat("a", maxConfigBytes), Upstreams: []model.UpstreamTarget{{URL: "http://app:80"}}}})
+	if err == nil || !strings.Contains(err.Error(), "8 MiB") {
+		t.Fatalf("oversize render: %v", err)
 	}
 }
 

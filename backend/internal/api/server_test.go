@@ -64,6 +64,16 @@ func (c *testAzurePermissionChecker) Check(_ context.Context, config model.Azure
 	return c.result, c.err
 }
 
+func (s *testSettingsStore) Backup() (func() error, error) {
+	previous := *s
+	return func() error { *s = previous; return nil }, nil
+}
+
+func (s *testCertificateStore) Backup() (func() error, error) {
+	previous := *s
+	return func() error { *s = previous; return nil }, nil
+}
+
 func (s *testSettingsStore) Load() (appconfig.Settings, bool, error) {
 	return s.settings, s.found, nil
 }
@@ -455,6 +465,96 @@ func TestConfigurationBundleApplyPersistenceFailureKeepsDraftAndRollsBack(t *tes
 	}
 	if got := reloaded.List(); len(got) != 1 || got[0].Host != "current.example.com" {
 		t.Fatalf("routes persisted after failed Apply = %#v", got)
+	}
+}
+
+func TestImportRollbackRestoresAbsentFilesAndExactPreviousBytes(t *testing.T) {
+	for _, existing := range []bool{true, false} {
+		dir := t.TempDir()
+		settings := filepath.Join(dir, "settings.json")
+		cert := filepath.Join(dir, "certificate.json")
+		const previous = `{"issuer":"default"}`
+		if existing {
+			if err := os.WriteFile(cert, []byte(previous), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		store := routes.NewStore(dir) // The route save fails after both other writes.
+		if err := store.StageResources(configurationTestResources("new.example.test", "127.0.0.1")); err != nil {
+			t.Fatal(err)
+		}
+		s := NewServer(Options{Store: store, SettingsStore: appconfig.NewSettingsStore(settings), CertificateStore: appconfig.NewCertificateStore(cert)})
+		s.setConfigurationImportDraft(&configurationImportDraft{CertificatePolicy: model.CertificateConfig{Issuer: "letsencrypt"}})
+		if err := s.persistConfigurationImport(store.DesiredSnapshot()); err == nil {
+			t.Fatal("expected route persistence error")
+		}
+		if _, err := os.Stat(settings); !os.IsNotExist(err) {
+			t.Fatal("rollback created settings overriding the environment")
+		}
+		data, err := os.ReadFile(cert)
+		if existing && (err != nil || string(data) != previous) || !existing && !os.IsNotExist(err) {
+			t.Fatal("rollback failed to restore prior certificate file state", err)
+		}
+	}
+}
+
+type gatedSettingsStore struct {
+	testSettingsStore
+	entered, release chan struct{}
+}
+
+func (s *gatedSettingsStore) Load() (appconfig.Settings, bool, error) {
+	select {
+	case <-s.entered:
+	default:
+		close(s.entered)
+		<-s.release
+	}
+	return s.testSettingsStore.Load()
+}
+
+func TestExportUsesOneSnapshotDuringConcurrentImport(t *testing.T) {
+	cfg := settingsTestConfig()
+	settings := &gatedSettingsStore{entered: make(chan struct{}), release: make(chan struct{})}
+	store := routes.NewStore("")
+	if err := store.ReplaceResources(configurationTestResources("old.example.test", "127.0.0.1")); err != nil {
+		t.Fatal(err)
+	}
+	handler := NewServer(Options{Store: store, Config: cfg, SettingsStore: settings, CertificateStore: &testCertificateStore{}}).Handler()
+	next := appconfig.SettingsFromConfig(cfg)
+	next.Security.MaxRequestBodyBytes = 12345
+	archive, err := appconfig.ExportConfigurationBundle(configurationTestResources("new.example.test", "127.0.0.1"), next, cfg.Gateway.Certificate, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	exported, imported := httptest.NewRecorder(), httptest.NewRecorder()
+	done, applied := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		handler.ServeHTTP(exported, authenticatedRequest("GET", "/api/settings/configuration", "", cfg.Auth.AdminToken))
+	}()
+	select {
+	case <-settings.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("export never read settings")
+	}
+	go func() {
+		defer close(applied)
+		handler.ServeHTTP(imported, authenticatedRequest("POST", "/api/settings/configuration", string(archive), cfg.Auth.AdminToken))
+	}()
+	select {
+	case <-applied:
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(settings.release)
+	<-done
+	<-applied
+	if exported.Code != 200 || imported.Code != 200 {
+		t.Fatalf("export=%d import=%d", exported.Code, imported.Code)
+	}
+	bundle, err := appconfig.ParseConfigurationBundle(exported.Body.Bytes())
+	if err != nil || bundle.Routes.Listeners[0].Hostname != "old.example.test" || bundle.Settings.Security.MaxRequestBodyBytes != cfg.Security.MaxRequestBodyBytes {
+		t.Fatal("export mixed settings and routing snapshots", err)
 	}
 }
 

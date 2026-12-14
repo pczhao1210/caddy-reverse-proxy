@@ -163,6 +163,34 @@ func TestReviewedPublishRetryDiscardAndRollbackAcrossRestart(t *testing.T) {
 	}
 }
 
+func TestEmptyHeadersDoNotOverwriteRollbackPoint(t *testing.T) {
+	f := newReviewFixture(t, filepath.Join(t.TempDir(), "routes.json"))
+	for _, host := range []string{"first.example.test", "second.example.test"} {
+		if err := f.store.ReplaceResources(configurationTestResources(host, "127.0.0.1")); err != nil {
+			t.Fatal(err)
+		}
+		if r := f.confirm("apply", f.review("apply"), 200); !r.Committed {
+			t.Fatal(r.Error)
+		}
+	}
+	_, _, previous := f.store.Versions()
+	rule := f.store.RoutingRules()[0]
+	rule.Headers = map[string]string{}
+	if _, err := f.store.ReplaceRoutingRule(rule); err != nil {
+		t.Fatal(err)
+	}
+	p := f.review("apply")
+	if len(p.Changes) != 0 {
+		t.Fatal("empty headers appear as a routing change")
+	}
+	if r := f.confirm("apply", p, 200); !r.Committed {
+		t.Fatal(r.Error)
+	}
+	if _, _, next := f.store.Versions(); next == nil || next.Revision != previous.Revision {
+		t.Fatal("lost rollback point")
+	}
+}
+
 func TestOrdinaryApplyLostAcknowledgment(t *testing.T) {
 	for _, fault := range []string{"acknowledgment", "restore-failure"} {
 		t.Run(fault, func(t *testing.T) {

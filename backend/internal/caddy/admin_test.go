@@ -1,6 +1,7 @@
 package caddy
 
 import (
+	"bytes"
 	"io"
 	"net"
 	"net/http"
@@ -74,6 +75,33 @@ func TestPrepareAdminSocketRemovesOnlyStaleSockets(t *testing.T) {
 	}
 	if data, err := os.ReadFile(socketPath); err != nil || string(data) != "keep" {
 		t.Fatalf("regular file was modified: %q, %v", data, err)
+	}
+}
+
+func TestConfigLimitAllowsFullLoadAndReadback(t *testing.T) {
+	payload := []byte(`{"data":"` + strings.Repeat("x", maxConfigBytes-len(`{"data":""}`)) + `"}`)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			n, err := io.Copy(io.Discard, r.Body)
+			if err != nil || n != int64(len(payload)) {
+				t.Error("unexpected load size", n, err)
+			}
+			return
+		}
+		_, _ = w.Write(payload)
+		_, _ = io.WriteString(w, "\n")
+	}))
+	defer server.Close()
+	client := NewClient(server.URL)
+	if err := client.Load(t.Context(), payload); err != nil {
+		t.Fatal(err)
+	}
+	got, err := client.Config(t.Context())
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatal("cannot read back accepted config", err)
+	}
+	if err := client.Load(t.Context(), append(payload, ' ')); err == nil {
+		t.Fatal("oversized load reached Admin")
 	}
 }
 

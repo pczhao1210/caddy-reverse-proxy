@@ -51,6 +51,7 @@ type ConfigurationBundle struct {
 }
 
 var ErrBundleHeaders = errors.New("configuration archive cannot carry arbitrary upstream header values")
+var ErrBundleSize = errors.New("configuration archive entry exceeds the 1 MiB limit")
 
 func validateBundleHeaders(resources routes.ResourceSet) error {
 	var blocked []string
@@ -160,8 +161,24 @@ func ParseConfigurationBundle(data []byte) (ConfigurationBundle, error) {
 	if !slices.Equal(bundle.Manifest.Files, configurationBundleFiles) || bundle.Manifest.CertificateMaterialIncluded || bundle.Manifest.SecretsIncluded {
 		return ConfigurationBundle{}, fmt.Errorf("configuration bundle manifest does not match the supported safe file set")
 	}
-	if err := decodeConfigurationBundleJSON(entries[bundleRoutesName], &bundle.Routes); err != nil {
+	// RoutingRule's compatibility decoder permits unknown fields. Decode its
+	// wire type here so the archive's strict decoder also checks nested fields.
+	type wireRule model.RoutingRule
+	var resources struct {
+		routes.ResourceSet
+		Rules []struct {
+			wireRule
+			Enabled *bool `json:"enabled"`
+		} `json:"routingRules"`
+	}
+	if err := decodeConfigurationBundleJSON(entries[bundleRoutesName], &resources); err != nil {
 		return ConfigurationBundle{}, fmt.Errorf("parse %s: %w", bundleRoutesName, err)
+	}
+	bundle.Routes = resources.ResourceSet
+	for _, item := range resources.Rules {
+		rule := model.RoutingRule(item.wireRule)
+		rule.Enabled = item.Enabled == nil || *item.Enabled
+		bundle.Routes.RoutingRules = append(bundle.Routes.RoutingRules, rule)
 	}
 	if err := validateBundleHeaders(bundle.Routes); err != nil {
 		return ConfigurationBundle{}, err
@@ -176,15 +193,21 @@ func ParseConfigurationBundle(data []byte) (ConfigurationBundle, error) {
 }
 
 func writeConfigurationBundleEntry(archive *zip.Writer, name string, value any, modifiedAt time.Time) error {
+	data, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode configuration archive entry %q: %w", name, err)
+	}
+	// The fixed four entries at 1 MiB each also bound the total to 4 MiB.
+	if len(data)+1 > maxBundleEntryBytes {
+		return fmt.Errorf("%w: %s", ErrBundleSize, name)
+	}
 	header := &zip.FileHeader{Name: name, Method: zip.Deflate, Modified: modifiedAt.UTC()}
 	entry, err := archive.CreateHeader(header)
 	if err != nil {
 		return fmt.Errorf("create configuration archive entry %q: %w", name, err)
 	}
-	encoder := json.NewEncoder(entry)
-	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(value); err != nil {
-		return fmt.Errorf("encode configuration archive entry %q: %w", name, err)
+	if _, err := entry.Write(append(data, '\n')); err != nil {
+		return fmt.Errorf("write configuration archive entry %q: %w", name, err)
 	}
 	return nil
 }

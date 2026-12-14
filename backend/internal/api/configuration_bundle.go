@@ -37,23 +37,34 @@ func (s *Server) handleConfigurationBundle(w http.ResponseWriter, r *http.Reques
 	}
 }
 
+func (s *Server) exportSnapshot() (appconfig.ConfigurationBundle, error) {
+	s.mutationMu.Lock()
+	defer s.mutationMu.Unlock()
+	settings, err := s.desiredSettings()
+	if err != nil {
+		return appconfig.ConfigurationBundle{}, err
+	}
+	return appconfig.ConfigurationBundle{
+		Routes: s.store.Resources(), Settings: settings,
+		CertificatePolicy: s.desiredCertificatePolicy(s.configSnapshot().Gateway.Certificate),
+	}, nil
+}
+
 func (s *Server) exportConfigurationBundle(w http.ResponseWriter, r *http.Request) {
 	if s.store == nil || s.settingsStore == nil {
 		writeError(w, http.StatusServiceUnavailable, "configuration persistence is unavailable")
 		return
 	}
-	settings, err := s.desiredSettings()
+	snapshot, err := s.exportSnapshot()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	cfg := s.configSnapshot()
-	certificatePolicy := s.desiredCertificatePolicy(cfg.Gateway.Certificate)
 	exportedAt := time.Now().UTC()
-	data, err := appconfig.ExportConfigurationBundle(s.store.Resources(), settings, certificatePolicy, exportedAt)
+	data, err := appconfig.ExportConfigurationBundle(snapshot.Routes, snapshot.Settings, snapshot.CertificatePolicy, exportedAt)
 	if err != nil {
 		status := http.StatusInternalServerError
-		if errors.Is(err, appconfig.ErrBundleHeaders) {
+		if errors.Is(err, appconfig.ErrBundleHeaders) || errors.Is(err, appconfig.ErrBundleSize) {
 			status = http.StatusConflict
 		}
 		writeError(w, status, err.Error())
@@ -67,7 +78,7 @@ func (s *Server) exportConfigurationBundle(w http.ResponseWriter, r *http.Reques
 	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(data)))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
-	s.audit("configuration.export", map[string]any{"routes": len(s.store.RoutingRules()), "certificateSubjects": len(certificatePolicy.Subjects)})
+	s.audit("configuration.export", map[string]any{"routes": len(snapshot.Routes.RoutingRules), "certificateSubjects": len(snapshot.CertificatePolicy.Subjects)})
 }
 
 func (s *Server) importConfigurationBundle(w http.ResponseWriter, r *http.Request) {
@@ -241,19 +252,22 @@ func (s *Server) persistConfigurationImport(snapshot routes.Snapshot) error {
 		return s.store.MarkApplied(snapshot)
 	}
 	draft := *s.configurationDraft
+	restoreSettings, err := s.settingsStore.Backup()
+	if err != nil {
+		return fmt.Errorf("back up settings: %w", err)
+	}
+	restoreCertificate, err := s.certificateStore.Backup()
+	if err != nil {
+		return fmt.Errorf("back up certificate policy: %w", err)
+	}
 	if err := s.settingsStore.Save(draft.Settings); err != nil {
 		return err
 	}
 	if err := s.certificateStore.Save(draft.CertificatePolicy); err != nil {
-		rollbackErr := s.settingsStore.Save(draft.PreviousSettings)
-		return errors.Join(err, rollbackErr)
+		return errors.Join(err, restoreSettings())
 	}
 	if err := s.store.MarkApplied(snapshot); err != nil {
-		rollbackErr := errors.Join(
-			s.settingsStore.Save(draft.PreviousSettings),
-			s.certificateStore.Save(draft.PreviousCertificatePolicy),
-		)
-		return errors.Join(err, rollbackErr)
+		return errors.Join(err, restoreCertificate(), restoreSettings())
 	}
 	s.configurationDraft = nil
 	s.applyLiveConfig(draft.LiveConfig)

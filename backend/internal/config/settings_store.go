@@ -102,6 +102,13 @@ func (s *SettingsStore) Load() (Settings, bool, error) {
 	return settings, true, nil
 }
 
+func (s *SettingsStore) Backup() (func() error, error) {
+	if s == nil || s.path == "" {
+		return nil, fmt.Errorf("settings file is not configured")
+	}
+	return persistence.Backup(s.path)
+}
+
 func (s *SettingsStore) Save(settings Settings) error {
 	if s == nil || s.path == "" {
 		return fmt.Errorf("settings file is not configured")

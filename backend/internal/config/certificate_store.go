@@ -36,6 +36,13 @@ func (s *CertificateStore) Load() (model.CertificateConfig, bool, error) {
 	return certificate, true, nil
 }
 
+func (s *CertificateStore) Backup() (func() error, error) {
+	if s == nil || s.path == "" {
+		return nil, fmt.Errorf("certificate config file is not configured")
+	}
+	return persistence.Backup(s.path)
+}
+
 func (s *CertificateStore) Save(certificate model.CertificateConfig) error {
 	if s == nil || s.path == "" {
 		return fmt.Errorf("certificate config file is not configured")

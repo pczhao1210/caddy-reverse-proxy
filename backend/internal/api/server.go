@@ -51,6 +51,7 @@ type runtimeConfigUpdater interface {
 }
 
 type CertificateStore interface {
+	Backup() (func() error, error)
 	Save(model.CertificateConfig) error
 }
 
@@ -59,6 +60,7 @@ type CertificateInspector interface {
 }
 
 type SettingsStore interface {
+	Backup() (func() error, error)
 	Load() (appconfig.Settings, bool, error)
 	Save(appconfig.Settings) error
 }

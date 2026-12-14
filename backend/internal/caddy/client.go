@@ -10,6 +10,15 @@ import (
 	"time"
 )
 
+const maxConfigBytes = 8 << 20
+
+func checkConfigSize(data []byte) error {
+	if len(data) > maxConfigBytes {
+		return fmt.Errorf("Caddy configuration exceeds the 8 MiB limit; reduce the routing configuration")
+	}
+	return nil
+}
+
 type Client struct {
 	endpoint string
 	http     *http.Client
@@ -36,17 +45,22 @@ func (c *Client) Config(ctx context.Context) ([]byte, error) {
 	if response.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("read active caddy config returned %s", response.Status)
 	}
-	data, err := io.ReadAll(io.LimitReader(response.Body, 8*1024*1024+1))
+	// The Admin API may terminate a JSON response with a newline.
+	data, err := io.ReadAll(io.LimitReader(response.Body, maxConfigBytes+2))
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > 8*1024*1024 {
-		return nil, fmt.Errorf("active caddy config exceeds size limit")
+	data = bytes.TrimSuffix(data, []byte("\n"))
+	if err := checkConfigSize(data); err != nil {
+		return nil, err
 	}
 	return data, nil
 }
 
 func (c *Client) Load(ctx context.Context, config []byte) error {
+	if err := checkConfigSize(config); err != nil {
+		return err
+	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint+"/load", bytes.NewReader(config))
 	if err != nil {
 		return err

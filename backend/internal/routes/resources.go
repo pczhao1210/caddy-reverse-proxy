@@ -860,6 +860,9 @@ func validBackendAddress(address string) bool {
 }
 
 func normalizeRoutingRule(rule *model.RoutingRule) {
+	if len(rule.Headers) == 0 {
+		rule.Headers = nil
+	}
 	rule.Name = strings.TrimSpace(rule.Name)
 	rule.ListenerID = strings.TrimSpace(rule.ListenerID)
 	rule.BackendPoolID = strings.TrimSpace(rule.BackendPoolID)

@@ -3,6 +3,7 @@ package config
 import (
 	"archive/zip"
 	"bytes"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -51,6 +52,53 @@ func TestConfigurationBundleRoundTripExcludesSecretsAndCertificateMaterial(t *te
 	}
 	if bundle.CertificatePolicy.DNSChallenge.Azure.ClientSecret != "" {
 		t.Fatalf("exported certificate policy contains client secret")
+	}
+}
+
+func TestConfigurationBundleStrictRuleDecoding(t *testing.T) {
+	valid, err := ExportConfigurationBundle(routes.ResourceSet{Version: routes.ResourceSetVersion}, Settings{}, model.CertificateConfig{}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := ParseConfigurationBundle(valid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		rule            map[string]any
+		reject, enabled bool
+	}{
+		{map[string]any{"enabeld": false}, true, false},
+		{map[string]any{"security": map[string]any{"unexpected": true}}, true, false},
+		{map[string]any{"enabled": false}, false, false},
+		{map[string]any{"name": "legacy"}, false, true},
+	} {
+		var buf bytes.Buffer
+		w := zip.NewWriter(&buf)
+		resources := map[string]any{"version": routes.ResourceSetVersion, "routingRules": []any{tc.rule}}
+		for name, value := range map[string]any{bundleManifestName: base.Manifest, bundleRoutesName: resources, bundleSettingsName: Settings{}, bundleCertificatePolicyName: model.CertificateConfig{}} {
+			if err := writeConfigurationBundleEntry(w, name, value, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		out, err := ParseConfigurationBundle(buf.Bytes())
+		if tc.reject {
+			if err == nil || !strings.Contains(err.Error(), "unknown field") {
+				t.Fatalf("unknown rule field accepted: %v", err)
+			}
+		} else if err != nil || len(out.Routes.RoutingRules) != 1 || out.Routes.RoutingRules[0].Enabled != tc.enabled {
+			t.Fatalf("unexpected enabled state or error: %v", err)
+		}
+	}
+}
+
+func TestOversizeArchiveIsRejectedAtExport(t *testing.T) {
+	set := routes.ResourceSet{Version: routes.ResourceSetVersion, Listeners: []model.Listener{{Name: strings.Repeat("a", maxBundleEntryBytes)}}}
+	if data, err := ExportConfigurationBundle(set, Settings{}, model.CertificateConfig{}, time.Now()); data != nil || !errors.Is(err, ErrBundleSize) {
+		t.Fatal("export returned a non-importable ZIP", err)
 	}
 }
 

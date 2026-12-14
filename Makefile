@@ -6,7 +6,7 @@ HTTPBIN_IMAGE ?= caddy-reverse-proxy-httpbin:2.26.0-go1.27.4
 BACKEND_DIR := backend
 ENV_FILE ?= .env
 
-.PHONY: help check test test-e2e docker-build docker-build-companions docker-push docker-run compose-up compose-up-proxy compose-prod-up compose-prod-down compose-down compose-down-proxy azure-vm-deploy container-deploy
+.PHONY: help check check-go check-scripts test test-e2e docker-build docker-build-companions docker-push docker-run compose-up compose-up-proxy compose-prod-up compose-prod-down compose-down compose-down-proxy azure-vm-deploy container-deploy
 
 help:
 	@printf '%s\n' 'Targets:'
@@ -26,8 +26,12 @@ help:
 	@printf '%s\n' '  compose-down  Stop the VM profile sample stack'
 	@printf '%s\n' '  compose-down-proxy Stop the socket-proxy sample stack'
 
-check:
+check: check-go check-scripts
+
+check-go:
 	cd $(BACKEND_DIR) && go vet ./... && go test -race ./...
+
+check-scripts:
 	node --test backend/internal/ui/app.test.cjs scripts/*.test.cjs
 	sh -n start.sh
 	sh -n scripts/publish-multiarch.sh

@@ -105,7 +105,7 @@ for (const mode of ['valid', 'tampered-binary', 'wrong-architecture', 'wrong-pro
             process.env.TRIVY_PASSWORD === 'fixture-password' && process.env.TRIVY_REGISTRY_TOKEN === 'fixture-token'
         }) + '\\n');
         if (process.env.MODE === 'raw-scan-failure') process.exit(1);
-        if (process.env.MODE === 'dependency-vulnerability' && args[0] === 'sbom') process.exit(1);
+        if (process.env.MODE === 'dependency-vulnerability' && args[0] === 'sbom') process.exit(Number(option('--exit-code')));
         const results = ['usr/bin/caddy', 'usr/local/bin/platform'];
         if (process.env.MODE === 'extra-binary') results.push('usr/bin/unverified');
         const report = { Results: results.map(Target => ({ Target, Type: 'gobinary' })) };
@@ -124,7 +124,7 @@ for (const mode of ['valid', 'tampered-binary', 'wrong-architecture', 'wrong-pro
         const vulnerable = process.env.MODE === 'remaining-vulnerability' && args[0] === 'image' && !hidden;
         if (vulnerable) report.Results[0].Vulnerabilities = [{ VulnerabilityID: 'CVE-TEST-UNFIXED', Severity: 'HIGH', Status: 'affected' }];
         fs.writeFileSync(args[args.indexOf('--output') + 1], JSON.stringify(report));
-        if (vulnerable && args.includes('--exit-code')) process.exit(1);
+        if (vulnerable && args.includes('--exit-code')) process.exit(Number(option('--exit-code')));
       `);
       const log = join(root, 'calls.jsonl');
       const result = spawnSync('/bin/sh', [script, 'fixture:mutable-tag', output], {
@@ -140,6 +140,9 @@ for (const mode of ['valid', 'tampered-binary', 'wrong-architecture', 'wrong-pro
         }
       });
       assert.equal(result.status, mode === 'valid' ? 0 : 1, result.stdout + result.stderr);
+      if (mode === 'dependency-vulnerability') assert.match(result.stderr, /dependencies: policy-blocked/);
+      if (mode === 'remaining-vulnerability') assert.match(result.stderr, /final-image: policy-blocked/);
+      if (mode === 'raw-scan-failure') assert.match(result.stderr, /raw-image: tool-error/);
       const calls = readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse);
       const create = calls.find(call => call[0] === 'docker' && call[1] === 'create');
       assert.equal(create[create.indexOf('--platform') + 1], 'linux/amd64');

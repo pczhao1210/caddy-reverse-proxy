@@ -57,7 +57,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Run Go vet and race tests, Console, script and Compose checks
-        run: make check
+        run: make -j2 --output-sync=target check
       - &hub-login
         name: Authenticate to Docker Hub for publication
         if: inputs.mode == 'push'
@@ -103,11 +103,27 @@ jobs:
           printf '%s  trivy.tar.gz\n' "$sha" | sha256sum -c -
           tar -xzf trivy.tar.gz trivy
           echo "$PWD" >> "$GITHUB_PATH"
-      - name: Build, scan and smoke-test the exact native image
+      - name: Create native Buildx builder
         run: |
           docker buildx create --name gateway-multiarch --driver docker-container \
             --driver-opt image=moby/buildkit@sha256:6c2fa84a6b61ccd72899dde4239f8d5717f05f9a8ca6f3cad185fb1a95a94de3
+      - name: Build, scan and smoke-test the exact native image
+        id: verify
+        env:
+          GATEWAY_CI_REPORT: ${{ runner.temp }}/verification.md
+          TRIVY_NO_PROGRESS: "true"
+        run: |
+          printf '### %s · linux/%s\n\nCommit: `%s`\n\n' "$MODE" "$ARCH" "$GITHUB_SHA" > "$GATEWAY_CI_REPORT"
+          trap 'cat "$GATEWAY_CI_REPORT" >> "$GITHUB_STEP_SUMMARY"' EXIT
           sh scripts/publish-multiarch.sh "--ci-$MODE" "$IMAGE" "$ARCH" "$RUNNER_TEMP/verified"
+      - name: Keep failed verification diagnostics
+        if: failure() && steps.verify.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gateway-diagnostics-${{ inputs.mode }}-${{ matrix.arch }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/verification.md
+          retention-days: 3
+          if-no-files-found: error
       - name: Keep the verified image (build) or its digest receipt (push)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

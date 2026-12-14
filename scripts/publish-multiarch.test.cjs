@@ -121,14 +121,15 @@ const args = process.argv.slice(2);
 fs.appendFileSync(process.env.FIXTURE_DIR+'/commands',JSON.stringify(['trivy',...args])+'\\n');
 const report = {Results:[
   {Type:'gobinary',Target:'usr/bin/caddy'},{Type:'gobinary',Target:'usr/local/bin/platform'}
-]};
+],Metadata:{fixture:'not-for-summary'}};
 if (args[0] === 'sbom') {
   const bom = JSON.parse(fs.readFileSync(args.at(-1),'utf8'));
   report.Results = [{Type:'gobinary',Packages:bom.components.map(component => ({Name:component.name,Version:component.version}))}];
 }
 fs.writeFileSync(args[args.indexOf('--output')+1],JSON.stringify(report));
+if (process.env.SCENARIO === 'scan-tool-error' && args.includes('--vex')) process.exit(1);
 if (process.env.SCENARIO === 'scan-vulnerability' && args.includes('--vex') &&
-    (process.env.TRIVY_IGNORE_UNFIXED !== 'true' || args.includes('--ignore-unfixed=false'))) process.exit(1);
+    (process.env.TRIVY_IGNORE_UNFIXED !== 'true' || args.includes('--ignore-unfixed=false'))) process.exit(Number(args[args.indexOf('--exit-code')+1]));
 `;
 
 function run(scenario, command = ['sh', join(__dirname, 'publish-multiarch.sh'), 'example/gateway:latest'], overrides = {}) {
@@ -333,6 +334,32 @@ const publisher = join(__dirname, 'publish-multiarch.sh');
 const target = 'example/gateway:latest';
 const ci = (scenario, args, arch) => run(scenario, ['sh', publisher, ...args], {RUNNER_ARCH: arch || 'amd64'});
 const updatesTarget = result => promotions(result).some(c => c[c.indexOf('--tag') + 1] === 'docker.io/'+target);
+
+test('failed native verification keeps only a safe summary, never an export or receipt', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'gateway-checks-'));
+  t.after(() => rmSync(dir, {recursive:true,force:true}));
+  for (const [mode, arch, scenario, expected] of [
+    ['build', 'amd64', 'scan-vulnerability', 'policy-blocked'],
+    ['push', 'arm64', 'scan-tool-error', 'tool-error']
+  ]) {
+    const report = join(dir, arch + '.md');
+    const output = join(dir, 'verified');
+    const result = run(scenario, ['sh', publisher, '--ci-' + mode, target, arch, output], {
+      RUNNER_ARCH: arch, GATEWAY_CI_REPORT: report
+    });
+    assert.notEqual(result.status, 0);
+    const summary = readFileSync(report, 'utf8');
+    assert.match(summary, /Image ID: `sha256:[a-f0-9]{64}`/);
+    assert.match(summary, /\| dependencies \| completed \| 0 \|/);
+    assert.ok(summary.includes(`| final-image | ${expected} |`), summary);
+    assert.match(summary, /image verification.*publisher exit 1/);
+    assert.doesNotMatch(summary, /not-for-summary|registryCredentials|fixture-token/);
+    assert.ok(!existsSync(join(output, `image-${arch}.tar`)));
+    assert.ok(!existsSync(join(output, `${arch}.json`)));
+    assert.ok(!result.commands.some(c => c[1] === 'run' || c[1] === 'logs'));
+    assert.equal(promotions(result).length, 0);
+  }
+});
 
 test('native build-only scans and runs the image it exports without writing to a registry', t => {
   const dir = mkdtempSync(join(tmpdir(), 'gateway-native-build-'));

@@ -138,7 +138,9 @@ Override `IMAGE` when publishing another repository or immutable tag.
 
 ## Multi-Architecture Publishing
 
-The image workflow gates both native jobs on `make check`. Native image builds run the real Caddy tests against the newly built custom binary. A cross-build skips that runtime step for a foreign target; neither those host-side tests nor the image smoke test replace isolated routing E2E.
+The image workflow runs the Go and script checks in parallel (`make -j2 --output-sync=target check`). Both must pass before the native jobs start. Native image builds run the real Caddy tests against the newly built custom binary. A cross-build skips that runtime step for a foreign target; neither those host-side tests nor the image smoke test replace isolated routing E2E.
+
+**Diagnosing failures:** Open the run summary for the last publishing phase and each architecture's check times and exit codes. `policy-blocked` (Trivy exit 42) means a required check rejected the candidate; `tool-error` means the command failed to complete normally. Both stop publication. A completed raw scan is not release approval. If the native build/verification step fails, `gateway-diagnostics-<mode>-<arch>-<attempt>` retains the summary for three days, separately from verified images and promotion receipts. The public summary excludes raw reports, container logs and credentials.
 
 **From a single-architecture machine:** `./start.sh build` and `./start.sh push` dispatch the [Gateway image workflow](../.github/workflows/gateway-image.yml) and return by default. Neither uses local Docker, registry credentials or emulation. The workflow must already be on the default branch. Sign in with `gh auth login` using an account with Actions write access; commit and push the source branch first. The launcher checks its tip against local `HEAD`, and the workflow checks the expected SHA again. A successful dispatch is not a successful build or release.
 

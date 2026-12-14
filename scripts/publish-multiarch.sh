@@ -47,6 +47,7 @@ done
 work=$(mktemp -d)
 container=
 promotion_started=false
+phase='builder setup'
 cleanup() {
   status=$?
   trap - EXIT HUP INT TERM
@@ -54,6 +55,9 @@ cleanup() {
     docker rm -f -v "$container" >/dev/null 2>&1 || true
   fi
   rm -rf -- "$work"
+  if [ -n "${GATEWAY_CI_REPORT:-}" ]; then
+    printf '\nLast phase: **%s** (publisher exit %s)\n' "$phase" "$status" >> "$GATEWAY_CI_REPORT"
+  fi
   if [ "$status" -ne 0 ] && [ "$promotion_started" = false ]; then
     printf 'Validation failed; this process has not updated %s.\n' "$target" >&2
   fi
@@ -100,6 +104,7 @@ runtime_failure() {
 }
 
 build_image() {
+  phase='image build'
   docker buildx build --builder "$builder" \
     --build-arg "GATEWAY_BUILD_VERSION=$(git -C "$root" describe --tags --always --dirty 2>/dev/null || printf devel)" \
     --build-arg "GATEWAY_BUILD_COMMIT=$(git -C "$root" rev-parse --verify HEAD 2>/dev/null || printf unknown)" \
@@ -126,9 +131,12 @@ verify_image() {
   architecture=$1
   platform="linux/$architecture"
   reference=$2
+  phase='image identity'
   docker image inspect "$reference" --format '{{json .}}' >"$work/image.json"
   jq -e --arg architecture "$architecture" '.Architecture == $architecture and .Os == "linux"' "$work/image.json" >/dev/null || fail "Image config does not match $platform."
+  phase='image verification'
   sh "$root/scripts/scan-image.sh" "$reference" "$work/security-$architecture" || fail "$platform evidence-bound vulnerability scan failed; target tag was not promoted."
+  phase='runtime smoke test'
   GATEWAY_ADMIN_TOKEN=multiarch-smoke-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
   export GATEWAY_ADMIN_TOKEN
   if ! container=$(docker run -d --platform "$platform" --label io.caddy-reverse-proxy.test=multiarch \
@@ -238,16 +246,20 @@ case "$mode" in
       mkdir -p -- "$output"
       if [ "$mode" = build ]; then
         build_image --platform "$native" --tag "$target" --load
+        phase='image identity'
         id=$(docker image inspect "$target" --format '{{.Id}}')
         valid_digest "$id" || fail "Invalid built image ID"
         verify_image "$arch" "$id"
+        phase='verified image export'
         [ "$(docker image inspect "$target" --format '{{.Id}}')" = "$id" ] || fail "Build tag changed after verification"
         docker image save --output "$output/image-$arch.tar" "$target"
       else
         build_image --platform "$native" --provenance=mode=min --output "type=image,name=$repository,push-by-digest=true,name-canonical=true,push=true"
+        phase='candidate manifest verification'
         index=$(jq -er '."containerimage.digest"' "$work/build.json")
         inspect_index "$index" "$native"
         verify_remote "$arch"
+        phase='verified digest receipt'
         commit=$(git -C "$root" rev-parse --verify HEAD)
         jq -n --arg arch "$arch" --arg commit "$commit" --arg target "$target" --arg index "$index" --arg child "$child" \
           '{arch:$arch,commit:$commit,target:$target,index:$index,child:$child}' >"$output/$arch.json"

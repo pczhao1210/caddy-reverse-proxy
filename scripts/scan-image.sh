@@ -31,6 +31,9 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' HUP TERM
 
+# Trivy also uses exit 1 for execution errors. Keep policy rejection distinct
+# in diagnostics, while any nonzero result still stops the publisher.
+policy_exit=42
 scan_with_policy() (
   # Keep transport settings, not inherited or future filtering options.
   for name in $(env | sed -n 's/^\(TRIVY_[A-Za-z0-9_]*\)=.*/\1/p'); do
@@ -39,14 +42,31 @@ scan_with_policy() (
       *) unset "$name" ;;
     esac
   done
-  scan_command=$1
-  shift
+  stage=$1
+  scan_command=$2
+  shift 2
+  started=$(date +%s)
+  code=0
   trivy "$scan_command" --config "" --ignorefile "" --ignore-unfixed=false \
-    --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL "$@"
+    --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL "$@" || code=$?
+  case "$stage:$code" in
+    *:0) result=completed ;;
+    dependencies:"$policy_exit"|final-image:"$policy_exit") result=policy-blocked ;;
+    *) result=tool-error ;;
+  esac
+  elapsed=$(($(date +%s) - started))
+  printf 'Trivy %s: %s (exit %s, %ss)\n' "$stage" "$result" "$code" "$elapsed" >&2
+  if [ -n "${GATEWAY_CI_REPORT:-}" ]; then
+    printf '| %s | %s | %s | %ss |\n' "$stage" "$result" "$code" "$elapsed" >> "$GATEWAY_CI_REPORT"
+  fi
+  [ "$code" -eq 0 ]
 )
 
 id=$(docker image inspect "$image" --format '{{.Id}}')
-printf '%s\n' "$id" | jq -Re 'test("^sha256:[a-f0-9]{64}$")' >/dev/null || fail "Invalid local image identity"
+jq -en --arg id "$id" '$id | test("^sha256:[a-f0-9]{64}\\z")' >/dev/null || fail "Invalid local image identity"
+if [ -n "${GATEWAY_CI_REPORT:-}" ]; then
+  printf 'Image ID: `%s`\n\n| Stage | Result | Exit | Duration |\n|---|---|---|---|\n' "$id" >> "$GATEWAY_CI_REPORT"
+fi
 architecture=$(docker image inspect "$id" --format '{{.Architecture}}')
 container=$(docker create --platform "linux/$architecture" --network none "$id")
 docker cp "$container:/usr/share/gateway/security/." "$output/"
@@ -91,16 +111,16 @@ jq '{
 
 jq -n --arg image "$image" --arg id "$id" --arg architecture "$architecture" \
   '{image: $image, imageID: $id, architecture: $architecture}' > "$output/image.json"
-scan_with_policy image --image-src docker --scanners vuln --format json --output "$output/raw.json" "$id"
+scan_with_policy raw-image image --image-src docker --scanners vuln --format json --output "$output/raw.json" "$id"
 jq -e '
   ([.Results[] | select(.Type == "gobinary") | .Target | ltrimstr("/")] | sort) ==
   ["usr/bin/caddy", "usr/local/bin/platform"]
 ' "$output/raw.json" >/dev/null || fail "Unexpected Go binaries; do not apply this VEX to unverified components"
-scan_with_policy sbom --scanners vuln --list-all-pkgs --format json --exit-code 1 --output "$output/dependencies.json" "$output/patched-dependencies.cdx.json"
+scan_with_policy dependencies sbom --scanners vuln --list-all-pkgs --format json --exit-code "$policy_exit" --output "$output/dependencies.json" "$output/patched-dependencies.cdx.json"
 jq -e --slurpfile evidence "$output/evidence.json" '
   ([.Results[].Packages[]? | .Name + "@" + .Version] | sort | unique) ==
   ([$evidence[0].sources[] | .Path + "@" + .Version] | sort | unique)
 ' "$output/dependencies.json" >/dev/null || fail "Pinned upstream source versions were not fully analyzed"
-scan_with_policy image --image-src docker --scanners vuln --format json --exit-code 1 --vex "$output/openpgp.vex.json" --output "$output/filtered.json" "$id"
+scan_with_policy final-image image --image-src docker --scanners vuln --format json --exit-code "$policy_exit" --vex "$output/openpgp.vex.json" --output "$output/filtered.json" "$id"
 rm "$output/caddy" "$output/platform"
 printf 'Scanned immutable local image %s; raw and evidence-filtered reports: %s\n' "$id" "$output"

@@ -88,7 +88,7 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
         --replace google.golang.org/grpc=google.golang.org/grpc@v1.85.0 \
         --replace golang.org/x/crypto=golang.org/x/crypto@v0.59.0 \
         --replace golang.org/x/crypto/x509roots/fallback=golang.org/x/crypto/x509roots/fallback@v0.0.0-20261202032733-168022f7de66 \
-        --replace golang.org/x/net=golang.org/x/net@v0.63.0 \
+        --replace golang.org/x/net=golang.org/x/net@v0.64.0 \
         --replace golang.org/x/text=golang.org/x/text@v0.44.0 \
     && go version /usr/bin/caddy /out/platform \
     && set -- /opt/caddy-build/buildenv_*/go.mod \

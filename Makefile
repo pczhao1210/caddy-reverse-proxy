@@ -40,7 +40,7 @@ check-scripts:
 	bash -n deploy/vm/deploy.sh
 
 test:
-	docker run --rm -v "$$(pwd)/$(BACKEND_DIR):/src" -w /src golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 go test ./...
+	docker run --rm -v "$$(pwd)/$(BACKEND_DIR):/src" -w /src golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868 go test ./...
 
 test-e2e:
 	./scripts/e2e-caddy-routing.sh

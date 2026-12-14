@@ -180,11 +180,11 @@ Verification: `node --test scripts/publish-multiarch.test.cjs` passes 15 isolate
 
 ## Security Hardening And Dependency Refresh (2026-12-03)
 
-This is the current **source/local-build** baseline. It has not been published to `latest`, and no running deployment was changed. Sections below with earlier dates are historical.
+The table includes the 2026-12-14 gateway toolchain update. The control plane, custom Caddy and `make test` use the same digest-pinned Go 1.27.5 builder. The image build logs the Go versions from both binaries. The separately built sample httpbin is unchanged. Verify the published digest independently of this source baseline.
 
 | Component | Selected version |
 |---|---|
-| Both Go build toolchains | 1.27.4 |
+| Gateway and custom Caddy Go toolchains | 1.27.5 |
 | Caddy / xcaddy / Azure DNS plugin | 2.11.9 / 0.4.7 / 0.7.0 |
 | CertMagic, control plane and Caddy | 0.25.6 |
 | Azure azcore / azidentity | 1.24.0 / 1.15.0 |

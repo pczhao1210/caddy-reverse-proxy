@@ -1,4 +1,4 @@
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS go-base
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868 AS go-base
 
 FROM go-base AS builder
 WORKDIR /src
@@ -90,6 +90,7 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
         --replace golang.org/x/crypto/x509roots/fallback=golang.org/x/crypto/x509roots/fallback@v0.0.0-20261202032733-168022f7de66 \
         --replace golang.org/x/net=golang.org/x/net@v0.63.0 \
         --replace golang.org/x/text=golang.org/x/text@v0.44.0 \
+    && go version /usr/bin/caddy /out/platform \
     && set -- /opt/caddy-build/buildenv_*/go.mod \
     && test "$#" -eq 1 \
     && cd "$(dirname "$1")" \

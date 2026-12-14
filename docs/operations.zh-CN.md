@@ -184,7 +184,7 @@ make docker-push
 
 ## 安全加固与依赖刷新（2026-12-03）
 
-下表包含 2026-12-14 的网关工具链更新。控制平面、定制 Caddy 和 `make test` 共用按摘要固定的 Go 1.27.5 构建镜像。构建日志会显示两个二进制实际使用的 Go 版本。单独构建的示例 httpbin 保持不变。请独立核实已发布镜像的摘要，不要从源码基线推断发布状态。
+下表包含 2026-12-14 的网关工具链与依赖更新。控制平面、定制 Caddy 和 `make test` 共用按摘要固定的 Go 1.27.5 构建镜像。构建日志会显示两个二进制实际使用的 Go 版本。单独构建的示例 httpbin 保持不变。请独立核实已发布镜像的摘要，不要从源码基线推断发布状态。
 
 | 组件 | 选定版本 |
 |---|---|
@@ -193,7 +193,7 @@ make docker-push
 | CertMagic（控制平面与 Caddy） | 0.25.6 |
 | Azure azcore / azidentity | 1.24.0 / 1.15.0 |
 | Azure DNS / Network SDK | 1.2.0 / 12.2.0（Network API 为 `2026-05-01`） |
-| `x/crypto` / `x/net` / `x/text`（两套依赖图） | 0.59.0 / 0.63.0 / 0.44.0 |
+| `x/crypto` / `x/net` / `x/text`（两套依赖图） | 0.60.0 / 0.64.0 / 0.44.0 |
 | Caddy CEL / Chi / go-jose v4 | `cel.dev/cel-go` 0.33.4 / 5.5.0 / 4.1.9 |
 | Caddy QUIC / compress / Prometheus common | 0.64.1（0.65 起移除了 Caddy 2.11.9 使用的 HTTP/3 qlog API；控制平面 HTTP/3 测试客户端使用 0.66.0）/ 1.20.5 / 0.74.0 |
 | Smallstep crypto / certificates | 0.91.1 / 0.30.2，附带本地 JOSE v4 迁移，现使用 go-jose 4.1.9 |
@@ -201,6 +201,10 @@ make docker-push
 | 重建的 socket proxy / 示例 httpbin | 基于 HAProxy 3.4.9 的 0.5.0 / 使用 Go 1.27.4 构建的 2.26.0 |
 
 go-jose 4.1.7 修复了五个安全公告（GHSA-r39w-98wm-9pp6、GHSA-27pc-rm86-68pq、GHSA-p9j4-2j95-j4rv、GHSA-v6h2-qj3f-2h6v、GHSA-c67m-wr4h-2ccg）；Caddy 依赖图、Smallstep 补丁和 security-evidence 门禁现在都要求 4.1.9。截至 2026-12-03，这些是 go-jose 仓库级安全公告，OSV、govulncheck 和 Trivy 尚未对 4.1.6 报告，因此仅靠扫描结果为零并不会发现旧版本问题。go-jose 4.1.7 对无法解析或为 `null` 的 protected header 统一返回 `invalid protected header` 错误；本地 Smallstep 补丁据此更新了唯一一个断言旧 JSON 错误文本的 OIDC 畸形令牌测试，该令牌仍会被拒绝。caddy-dns/azure 0.7.0 需要比原替换版本更新的 `x/crypto`、`x/net` 和 `x/text`，因此提高了这些替换版本，避免悄悄降级插件声明的依赖。同时刷新了 `x509roots/fallback`、RPC genproto 和 Google API 快照；SCEP 保留已审阅的提交固定。
+
+2026-12-14 的依赖追加修复将两套依赖图中的 `golang.org/x/net` 升至 v0.64.0，因为本地镜像扫描在 v0.63.0 上报告了 CVE-2026-97044 和 CVE-2026-97047。同时将它要求的 `x/crypto` v0.60.0 固定到两套依赖图，避免 xcaddy 的替换项将其降级。需要重建两个二进制并重新执行证据绑定门禁；仅更新 Go 工具链不会更新这些模块。发布策略仍包含 UNKNOWN 严重级别。
+
+本次追加修复的验证：模块校验、Go vet 和启用重建定制 Caddy 的全量 race 测试通过。本地原生 AMD64 构建、运行冒烟检查和证据绑定的 Trivy 0.76.1 门禁通过；使用 2026-12-14 的扫描数据库，原始、上游依赖和过滤后三份报告均为零告警，并核对了最终两个二进制实际生效的模块版本。未验证 ARM64、云端工作流、真实云服务/ACME 或部署，没有发布镜像。
 
 Alpine 3.24.4 已是最新补丁版本，但按 digest 固定的镜像早于已修复的 busybox、OpenSSL（`libssl3`/`libcrypto3` 3.5.10）和 zlib 软件包。因此网关、socket-proxy 与 httpbin 的运行阶段都会在固定基础镜像上执行 `apk upgrade --no-cache`，使用的仓库与原有 `apk add` 相同。重新构建时镜像内的软件包版本可能变化，应重新构建并扫描，而不是假定两次构建逐字节一致。
 

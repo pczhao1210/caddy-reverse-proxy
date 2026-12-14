@@ -184,7 +184,7 @@ Verification: `node --test scripts/publish-multiarch.test.cjs` passes 15 isolate
 
 ## Security Hardening And Dependency Refresh (2026-12-03)
 
-The table includes the 2026-12-14 gateway toolchain update. The control plane, custom Caddy and `make test` use the same digest-pinned Go 1.27.5 builder. The image build logs the Go versions from both binaries. The separately built sample httpbin is unchanged. Verify the published digest independently of this source baseline.
+The table includes the 2026-12-14 gateway toolchain and dependency updates. The control plane, custom Caddy and `make test` use the same digest-pinned Go 1.27.5 builder. The image build logs the Go versions from both binaries. The separately built sample httpbin is unchanged. Verify the published digest independently of this source baseline.
 
 | Component | Selected version |
 |---|---|
@@ -193,14 +193,18 @@ The table includes the 2026-12-14 gateway toolchain update. The control plane, c
 | CertMagic, control plane and Caddy | 0.25.6 |
 | Azure azcore / azidentity | 1.24.0 / 1.15.0 |
 | Azure DNS / Network SDK | 1.2.0 / 12.2.0 (`2026-05-01` Network API) |
-| `x/crypto` / `x/net` / `x/text` (both graphs) | 0.59.0 / 0.64.0 / 0.44.0 |
+| `x/crypto` / `x/net` / `x/text` (both graphs) | 0.60.0 / 0.64.0 / 0.44.0 |
 | Caddy CEL / Chi / go-jose v4 | `cel.dev/cel-go` 0.33.4 / 5.5.0 / 4.1.9 |
 | Caddy QUIC / compress / Prometheus common | 0.64.1 (0.65+ removes an HTTP/3 qlog API Caddy 2.11.9 uses; the control-plane HTTP/3 test client uses 0.66.0) / 1.20.5 / 0.74.0 |
 | Smallstep crypto / certificates | 0.91.1 / 0.30.2 with the local JOSE v4 migration, now on go-jose 4.1.9 |
 | Gateway runtime Alpine Linux / UI Alpine.js | 3.24.4 / 3.17.6 ([vendor notice](../backend/internal/ui/static/vendor/NOTICE.md)) |
 | Rebuilt socket proxy / sample httpbin | 0.5.0 on HAProxy 3.4.9 / 2.26.0 built with Go 1.27.4 |
 
- (GHSA-r39w-98wm-9pp6, GHSA-27pc-rm86-68pq, GHSA-p9j4-2j95-j4rv, GHSA-v6h2-qj3f-2h6v, GHSA-c67m-wr4h-2ccg); the Caddy graph, Smallstep patches and the security-evidence gate now require 4.1.9. On 2026-12-03 these were go-jose repository advisories that OSV, govulncheck and Trivy did not yet report for 4.1.6, so a clean scan alone would not have flagged the old version. go-jose 4.1.7 also returns a generic `invalid protected header` error for unparsable or `null` protected headers; the local Smallstep patch updates the one OIDC malformed-token test that asserted the old JSON error text, and the token is still rejected. caddy-dns/azure 0.7.0 requires newer `x/crypto`, `x/net` and `x/text` than the previous replacements, so those replacements were raised instead of silently downgrading the plugin's requirements. The `x509roots/fallback`, RPC genproto and Google API snapshots were refreshed; SCEP keeps its reviewed commit pin.
+go-jose 4.1.7 fixed five advisories (GHSA-r39w-98wm-9pp6, GHSA-27pc-rm86-68pq, GHSA-p9j4-2j95-j4rv, GHSA-v6h2-qj3f-2h6v, GHSA-c67m-wr4h-2ccg); the Caddy graph, Smallstep patches and the security-evidence gate now require 4.1.9. On 2026-12-03 these were go-jose repository advisories that OSV, govulncheck and Trivy did not yet report for 4.1.6, so a clean scan alone would not have flagged the old version. go-jose 4.1.7 also returns a generic `invalid protected header` error for unparsable or `null` protected headers; the local Smallstep patch updates the one OIDC malformed-token test that asserted the old JSON error text, and the token is still rejected. caddy-dns/azure 0.7.0 requires newer `x/crypto`, `x/net` and `x/text` than the previous replacements, so those replacements were raised instead of silently downgrading the plugin's requirements. The `x509roots/fallback`, RPC genproto and Google API snapshots were refreshed; SCEP keeps its reviewed commit pin.
+
+The 2026-12-14 dependency follow-up raises `golang.org/x/net` to v0.64.0 in both graphs after the local image scan reported CVE-2026-97044 and CVE-2026-97047 against v0.63.0. Its required `x/crypto` v0.60.0 is also pinned in both graphs rather than downgraded by the xcaddy replacement. Rebuild both binaries and rerun the evidence-bound gate; a Go toolchain update alone does not update these modules. Release policy still includes UNKNOWN severity.
+
+Validation for this follow-up: module verification, Go vet and the full race suite with the rebuilt custom Caddy passed. The local native AMD64 build, runtime smoke checks and evidence-bound Trivy 0.76.1 gate passed; raw, upstream-dependency and filtered reports each contained zero findings with the database used on 2026-12-14. Both final binaries' effective module versions were checked. ARM64, hosted workflows, live cloud/ACME and deployment were not exercised, and no image was published.
 
 Alpine 3.24.4 is the newest point release, but its digest-pinned image predates fixed busybox, OpenSSL (`libssl3`/`libcrypto3` 3.5.10) and zlib packages. The gateway, socket-proxy and httpbin runtime stages therefore run `apk upgrade --no-cache` on top of the pinned base, the same repository the existing `apk add` already used. Package versions inside the image can change when it is rebuilt, so rebuild and rescan instead of assuming two builds are byte-identical.
 

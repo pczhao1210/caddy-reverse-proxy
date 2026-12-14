@@ -26,8 +26,8 @@ flowchart TD
 
     Z --> Z1["检查 Azure CLI 并登录"]
     Z1 --> Z2["交互收集 Azure 配置和认证方式"]
-    Z2 --> Z3["检查资源冲突并确认"]
-    Z3 --> Z4["创建网络、VM 和网关"]
+    Z2 --> Z3["检查资源组状态并确认"]
+    Z3 --> Z4["逐项检查重名并创建网络、VM 和网关"]
     Z4 --> Z5["等待网关健康"]
     Z5 --> S
 
@@ -121,7 +121,7 @@ flowchart TD
     O --> Q
     Q --> R["检测操作者公网 IP"]
     R --> S["输入并校验 SSH 来源 CIDR"]
-    S --> T["检查 VM、磁盘、NSG、PIP、NIC、VNet、Subnet 重名"]
+    S --> T["检查资源组是否存在"]
     T --> U["显示完整部署摘要"]
     U --> V{"确认创建?"}
     V -- 否 --> X["退出，不创建 Azure 资源或新密钥"]
@@ -132,7 +132,7 @@ flowchart TD
     W -- 密码 --> W3["组装 password 认证参数"]
     W1 --> W2
 
-    W2 --> Y["设置 DEPLOYMENT_STARTED=true"]
+    W2 --> Y["生成本次部署标识并设置 DEPLOYMENT_STARTED=true"]
     W3 --> Y
     Y --> Z["创建或复用资源组"]
     Z --> ZA["创建或复用 VNet 和 Subnet"]
@@ -173,14 +173,14 @@ flowchart TD
     D -- 否 --> E{"ROLLBACK_ON_ERROR=true?"}
 
     E -- 否 --> F["保留已创建资源并退出"]
-    E -- 是 --> G["删除本次尝试创建的 VM 和系统盘"]
-    G --> H["删除本次创建的 NIC、公网 IP 和 NSG"]
-    H --> I["删除本次新建的 Subnet 或 VNet"]
+    E -- 是 --> G["核对本次创建的 VM 标签后删除，由 VM 策略处理系统盘"]
+    G --> H["逐项核对标签后删除 NIC、公网 IP 和 NSG"]
+    H --> I["核对 Subnet 的 ETag 或 VNet 的部署标签后删除"]
     I --> J["复查是否有资源残留"]
     J --> C
 ```
 
-回滚只删除脚本标记为本次创建的资源。资源组、已有 VNet、已有 Subnet 和其他原有资源始终保留。新生成的本地 SSH 密钥也会保留，不属于 Azure 回滚范围。
+每次创建前必须成功列出相应资源并确认名称可用。回滚只删除已确认创建且可核实归属的资源。资源组、已有 VNet 和已有 Subnet 保留；部分创建或无法核实的资源需人工检查。新生成的本地 SSH 密钥也会保留，不属于 Azure 回滚范围。
 
 ## Docker Compose 的关系
 
@@ -188,6 +188,6 @@ flowchart TD
 
 | Compose 文件 | 独立入口 |
 | --- | --- |
-| `docker-compose.yml` | `make compose-up` |
-| `docker-compose.socket-proxy.yml` | `make compose-up-proxy` |
-| `docker-compose.production.yml` | `make compose-prod-up` |
+| `docker-compose.yml` | `make compose-up` / `make compose-down` |
+| `docker-compose.socket-proxy.yml` | `make compose-up-proxy` / `make compose-down-proxy` |
+| `docker-compose.production.yml` | `make compose-prod-up` / `make compose-prod-down` |

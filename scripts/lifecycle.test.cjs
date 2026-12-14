@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
+const { randomBytes } = require('node:crypto');
 const { mkdtempSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
@@ -32,6 +33,43 @@ function deployment(script) {
     cwd: root, encoding: 'utf8', env: { HOME: tmpdir(), PATH: process.env.PATH }
   });
 }
+
+test('sample Compose profiles forward shared settings without sharing the Docker socket or volume', () => {
+  const projects = new Set();
+  const dataVolumes = new Set();
+  for (const proxy of [false, true]) {
+    const profile = proxy ? 'docker-compose.socket-proxy.yml' : 'docker-compose.yml';
+    const result = spawnSync('docker', ['compose', '--env-file', '/dev/null', '-f', join(root, 'deploy/vm', profile), 'config', '--format', 'json'], {
+      cwd: root, encoding: 'utf8',
+      env: {
+        PATH: process.env.PATH, HOME: process.env.HOME,
+        GATEWAY_ADMIN_TOKEN: randomBytes(24).toString('hex'),
+        GATEWAY_MANAGEMENT_HOST: 'console.example.test', GATEWAY_MANAGEMENT_PORT: '18080',
+        GATEWAY_CERTIFICATE_SUBJECTS: '*.example.test', GATEWAY_CERTIFICATE_DNS_PROVIDER: 'azure'
+      }
+    });
+    assert.equal(result.status, 0, result.error?.message || result.stderr);
+    const config = JSON.parse(result.stdout);
+    const platform = config.services.platform;
+    projects.add(config.name);
+    dataVolumes.add(config.volumes['gateway-data'].name);
+    assert.equal(platform.environment.GATEWAY_MANAGEMENT_HOST, 'console.example.test');
+    assert.equal(platform.environment.GATEWAY_CERTIFICATE_SUBJECTS, '*.example.test');
+    assert.equal(platform.environment.GATEWAY_CERTIFICATE_DNS_PROVIDER, 'azure');
+    assert.ok(platform.ports.some(port => port.host_ip === '127.0.0.1' && String(port.published) === '18080'));
+    assert.ok(platform.volumes.some(volume => volume.target === '/data'));
+    assert.equal(platform.volumes.some(volume => volume.target === '/var/run/docker.sock'), !proxy);
+    assert.equal(config.services.httpbin.labels['caddy.enable'], 'true');
+    if (proxy) {
+      assert.equal(platform.environment.GATEWAY_DOCKER_ENDPOINT, 'http://docker-socket-proxy:2375');
+      assert.equal(config.networks['gateway-control'].internal, true);
+      assert.deepEqual(Object.keys(config.services['docker-socket-proxy'].networks), ['gateway-control']);
+    }
+  }
+  assert.equal(projects.size, 2);
+  assert.ok(!projects.has('vm'));
+  assert.equal(dataVolumes.size, 2);
+});
 
 test('launcher removes only the inspected ID of a managed container', () => {
   const owned = launcher('stop', 'other different true\nedge selected true');

@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -32,10 +32,9 @@ type Manager struct {
 	instanceID string
 	dnsClient  *armdns.RecordSetsClient
 	nsgClient  *armnetwork.SecurityRulesClient
-	logger     *slog.Logger
 }
 
-func NewManager(cfg model.AppConfig, logger *slog.Logger) (*Manager, error) {
+func NewManager(cfg model.AppConfig) (*Manager, error) {
 	if !cfg.Azure.Enabled {
 		return nil, nil
 	}
@@ -50,7 +49,7 @@ func NewManager(cfg model.AppConfig, logger *slog.Logger) (*Manager, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load Azure resource owner: %w", err)
 	}
-	manager := &Manager{cfg: cfg, logger: logger, instanceID: instanceID}
+	manager := &Manager{cfg: cfg, instanceID: instanceID}
 	if cfg.Azure.ManageDNS {
 		client, err := armdns.NewRecordSetsClient(cfg.Azure.SubscriptionID, credential, nil)
 		if err != nil {
@@ -257,30 +256,9 @@ func (m *Manager) cleanupDNS(ctx context.Context, zone model.AzureDNSZoneConfig,
 }
 
 func configuredDNSZones(cfg model.AzureConfig) []model.AzureDNSZoneConfig {
-	zones := make([]model.AzureDNSZoneConfig, 0, len(cfg.DNSZones)+1)
-	seen := make(map[string]struct{}, len(cfg.DNSZones)+1)
-	appendZone := func(zone model.AzureDNSZoneConfig) {
-		zone.Name = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(zone.Name)), ".")
-		zone.ResourceGroup = strings.TrimSpace(zone.ResourceGroup)
-		if zone.ResourceGroup == "" {
-			zone.ResourceGroup = strings.TrimSpace(cfg.ResourceGroup)
-		}
-		if zone.Name == "" || zone.ResourceGroup == "" {
-			return
-		}
-		if _, ok := seen[zone.Name]; ok {
-			return
-		}
-		seen[zone.Name] = struct{}{}
-		zones = append(zones, zone)
-	}
-	for _, zone := range cfg.DNSZones {
-		appendZone(zone)
-	}
-	if cfg.DNSZoneName != "" {
-		appendZone(model.AzureDNSZoneConfig{Name: cfg.DNSZoneName, ResourceGroup: cfg.ResourceGroup})
-	}
-	return zones
+	return slices.DeleteFunc(cfg.NormalizedDNSZones(), func(zone model.AzureDNSZoneConfig) bool {
+		return zone.ResourceGroup == ""
+	})
 }
 
 func selectDNSZone(host string, zones []model.AzureDNSZoneConfig) (model.AzureDNSZoneConfig, bool) {

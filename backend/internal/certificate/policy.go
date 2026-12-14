@@ -79,7 +79,7 @@ func ParsePolicy(data []byte, storageDirectory string) (Policy, error) {
 	// Keep explicit subjects even when automatic HTTPS would use a wildcard.
 	subjects := make(map[string]bool, len(policy.ManagedSubjects))
 	for _, subject := range policy.ManagedSubjects {
-		subject = normalizeName(subject)
+		subject = hostname.Normalize(subject)
 		if !safeIdentifier(subject) {
 			return Policy{}, fmt.Errorf("invalid runtime certificate subject")
 		}
@@ -104,7 +104,7 @@ func ParsePolicy(data []byte, storageDirectory string) (Policy, error) {
 		skip := make(map[string]bool)
 		for _, names := range [][]string{server.Automatic.Skip, server.Automatic.SkipCertificates} {
 			for _, name := range names {
-				skip[normalizeName(name)] = true
+				skip[hostname.Normalize(name)] = true
 			}
 		}
 		seenHosts := make(map[string]bool)
@@ -122,7 +122,7 @@ func ParsePolicy(data []byte, storageDirectory string) (Policy, error) {
 					return Policy{}, fmt.Errorf("TLS route has no explicit hostname")
 				}
 				for _, host := range match.Host {
-					host = normalizeName(host)
+					host = hostname.Normalize(host)
 					if host == "" || strings.ContainsAny(host, "{} /\\") {
 						return Policy{}, fmt.Errorf("invalid runtime certificate hostname")
 					}
@@ -168,7 +168,7 @@ func ParsePolicy(data []byte, storageDirectory string) (Policy, error) {
 }
 
 func Covers(subject, host string) bool {
-	subject, host = normalizeName(subject), normalizeName(host)
+	subject, host = hostname.Normalize(subject), hostname.Normalize(host)
 	if subject == host {
 		return true
 	}
@@ -198,8 +198,4 @@ func Classify(snapshot *Snapshot, policy Policy) {
 		status.CoveredBy = slices.Compact(status.CoveredBy)
 		status.CanArchive = policy.verified && status.Usage != "managed" && len(status.Subjects) > 0 && len(snapshot.Warnings) == 0
 	}
-}
-
-func normalizeName(name string) string {
-	return hostname.Normalize(name)
 }

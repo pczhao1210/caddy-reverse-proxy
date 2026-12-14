@@ -31,7 +31,7 @@ env:
 jobs:
   prepare:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 25
     environment: ${{ inputs.mode == 'push' && 'dockerhub-release' || 'image-build' }}
     outputs:
       previous: ${{ steps.baseline.outputs.digest }}
@@ -56,6 +56,8 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Run Go vet and race tests, Console, script and Compose checks
+        run: make check
       - &hub-login
         name: Authenticate to Docker Hub for publication
         if: inputs.mode == 'push'

@@ -653,14 +653,14 @@ func TestStageResourcesWaitsForExplicitPersistence(t *testing.T) {
 	if got := beforeApply.List(); len(got) != 1 || got[0].Host != "current.example.com" {
 		t.Fatalf("routes persisted before Apply = %#v", got)
 	}
-	if err := store.PersistStaged(); err != nil {
-		t.Fatalf("PersistStaged() error = %v", err)
+	if err := store.MarkApplied(store.DesiredSnapshot()); err != nil {
+		t.Fatalf("MarkApplied() error = %v", err)
 	}
 	afterApply := NewStore(path)
 	if err := afterApply.Load(); err != nil {
 		t.Fatalf("after-apply Load() error = %v", err)
 	}
-	if got := afterApply.List(); len(got) != 1 || got[0].Host != "staged.example.com" {
+	if got := afterApply.AppliedSnapshot().Routes; afterApply.Pending() || len(got) != 1 || got[0].Host != "staged.example.com" {
 		t.Fatalf("routes persisted after Apply = %#v", got)
 	}
 }

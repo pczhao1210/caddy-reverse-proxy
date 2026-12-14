@@ -11,7 +11,9 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/aidockerfarm/gateway/internal/hostname"
 	"github.com/aidockerfarm/gateway/internal/model"
+	"github.com/aidockerfarm/gateway/internal/requestpolicy"
 )
 
 const (
@@ -85,17 +87,17 @@ func normalizeConfig(cfg *model.AppConfig) {
 	}
 	cfg.Azure.NetworkSecurityGroupName = strings.TrimSpace(cfg.Azure.NetworkSecurityGroupName)
 	cfg.Azure.NSGSourceAddressPrefixes = compactStrings(cfg.Azure.NSGSourceAddressPrefixes)
-	cfg.Azure.DNSZones = normalizeDNSZones(cfg.Azure)
+	cfg.Azure.DNSZones = cfg.Azure.NormalizedDNSZones()
 	cfg.Gateway.Certificate = ApplyAzureCertificateDefaults(cfg.Gateway.Certificate, cfg.Azure)
 	cfg.Gateway.InternalSourceRanges = compactStrings(cfg.Gateway.InternalSourceRanges)
 	cfg.Auth.AdminToken = strings.TrimSpace(cfg.Auth.AdminToken)
 	cfg.Auth.AdminTokens = compactStrings(cfg.Auth.AdminTokens)
 	cfg.Auth.ProtectedRoutes.AdditionalHeaderName = strings.TrimSpace(cfg.Auth.ProtectedRoutes.AdditionalHeaderName)
 	cfg.Auth.ProtectedRoutes.AdditionalHeaderValue = strings.TrimSpace(cfg.Auth.ProtectedRoutes.AdditionalHeaderValue)
-	cfg.Security.DeniedMethods = normalizeMethods(cfg.Security.DeniedMethods)
-	cfg.Security.DeniedPathPrefixes = normalizePathPrefixes(cfg.Security.DeniedPathPrefixes)
-	cfg.Security.AllowedCIDRs = compactStrings(cfg.Security.AllowedCIDRs)
-	cfg.Security.BlockedCIDRs = compactStrings(cfg.Security.BlockedCIDRs)
+	cfg.Security.DeniedMethods = requestpolicy.Methods(cfg.Security.DeniedMethods)
+	cfg.Security.DeniedPathPrefixes = requestpolicy.PathPrefixes(cfg.Security.DeniedPathPrefixes)
+	cfg.Security.AllowedCIDRs = requestpolicy.CIDRs(cfg.Security.AllowedCIDRs)
+	cfg.Security.BlockedCIDRs = requestpolicy.CIDRs(cfg.Security.BlockedCIDRs)
 }
 
 func validateConfig(cfg model.AppConfig) error {
@@ -108,12 +110,8 @@ func validateConfig(cfg model.AppConfig) error {
 	if len(cfg.Gateway.InternalSourceRanges) == 0 {
 		return fmt.Errorf("gateway.internalSourceRanges must contain at least one IP or CIDR range")
 	}
-	for _, source := range cfg.Gateway.InternalSourceRanges {
-		if net.ParseIP(source) == nil {
-			if _, _, err := net.ParseCIDR(source); err != nil {
-				return fmt.Errorf("gateway.internalSourceRanges contains invalid IP or CIDR %q", source)
-			}
-		}
+	if err := requestpolicy.ValidateCIDRs("gateway.internalSourceRanges", cfg.Gateway.InternalSourceRanges); err != nil {
+		return err
 	}
 	if err := validateAuthSecrets(cfg.Auth); err != nil {
 		return err
@@ -121,16 +119,16 @@ func validateConfig(cfg model.AppConfig) error {
 	if cfg.Security.MaxRequestBodyBytes < 0 {
 		return fmt.Errorf("security.maxRequestBodyBytes must not be negative")
 	}
-	if err := validateMethods("security.deniedMethods", cfg.Security.DeniedMethods); err != nil {
+	if err := requestpolicy.ValidateMethods("security.deniedMethods", cfg.Security.DeniedMethods); err != nil {
 		return err
 	}
-	if err := validatePathPrefixes("security.deniedPathPrefixes", cfg.Security.DeniedPathPrefixes); err != nil {
+	if err := requestpolicy.ValidatePathPrefixes("security.deniedPathPrefixes", cfg.Security.DeniedPathPrefixes); err != nil {
 		return err
 	}
-	if err := validateCIDRs("security.allowedCidrs", cfg.Security.AllowedCIDRs); err != nil {
+	if err := requestpolicy.ValidateCIDRs("security.allowedCidrs", cfg.Security.AllowedCIDRs); err != nil {
 		return err
 	}
-	if err := validateCIDRs("security.blockedCidrs", cfg.Security.BlockedCIDRs); err != nil {
+	if err := requestpolicy.ValidateCIDRs("security.blockedCidrs", cfg.Security.BlockedCIDRs); err != nil {
 		return err
 	}
 	if cfg.Azure.NSGPriority != 0 && (cfg.Azure.NSGPriority < 100 || cfg.Azure.NSGPriority > 4096) {
@@ -147,33 +145,6 @@ func validateConfig(cfg model.AppConfig) error {
 		}
 	}
 	return nil
-}
-
-func normalizeDNSZones(cfg model.AzureConfig) []model.AzureDNSZoneConfig {
-	zones := make([]model.AzureDNSZoneConfig, 0, len(cfg.DNSZones)+1)
-	seen := make(map[string]struct{}, len(cfg.DNSZones)+1)
-	appendZone := func(zone model.AzureDNSZoneConfig) {
-		zone.Name = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(zone.Name)), ".")
-		zone.ResourceGroup = strings.TrimSpace(zone.ResourceGroup)
-		if zone.ResourceGroup == "" {
-			zone.ResourceGroup = strings.TrimSpace(cfg.ResourceGroup)
-		}
-		if zone.Name == "" {
-			return
-		}
-		if _, ok := seen[zone.Name]; ok {
-			return
-		}
-		seen[zone.Name] = struct{}{}
-		zones = append(zones, zone)
-	}
-	for _, zone := range cfg.DNSZones {
-		appendZone(zone)
-	}
-	if cfg.DNSZoneName != "" {
-		appendZone(model.AzureDNSZoneConfig{Name: cfg.DNSZoneName, ResourceGroup: cfg.ResourceGroup})
-	}
-	return zones
 }
 
 func validateCaddyAdminEndpoint(endpoint string) error {
@@ -298,7 +269,7 @@ func ValidateCertificateConfig(cert model.CertificateConfig) error {
 		return fmt.Errorf("unsupported certificate issuer %q", cert.Issuer)
 	}
 	for _, subject := range cert.Subjects {
-		if err := validateCertificateSubject(subject); err != nil {
+		if err := hostname.Validate("certificate subject", subject); err != nil {
 			return err
 		}
 		if strings.HasPrefix(subject, "*.") && cert.DNSChallenge.Provider == "" {
@@ -338,7 +309,7 @@ func normalizeCertificateSubjects(subjects []string) []string {
 	seen := make(map[string]struct{}, len(subjects))
 	output := make([]string, 0, len(subjects))
 	for _, subject := range subjects {
-		subject = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(subject)), ".")
+		subject = hostname.Normalize(subject)
 		if subject == "" {
 			continue
 		}
@@ -349,36 +320,6 @@ func normalizeCertificateSubjects(subjects []string) []string {
 		output = append(output, subject)
 	}
 	return output
-}
-
-func validateCertificateSubject(subject string) error {
-	wildcard := strings.HasPrefix(subject, "*.")
-	name := subject
-	if wildcard {
-		name = strings.TrimPrefix(subject, "*.")
-	}
-	if strings.Contains(name, "*") || name == "" || len(name) > 253 {
-		return fmt.Errorf("certificate subject %q must be a DNS name with at most one left-most wildcard", subject)
-	}
-	labels := strings.Split(name, ".")
-	if len(labels) < 2 {
-		return fmt.Errorf("certificate subject %q must be a fully qualified DNS name", subject)
-	}
-	for _, label := range labels {
-		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
-			return fmt.Errorf("certificate subject %q is not a valid DNS name", subject)
-		}
-		for _, character := range label {
-			if character < 'a' || character > 'z' {
-				if character < '0' || character > '9' {
-					if character != '-' {
-						return fmt.Errorf("certificate subject %q is not a valid DNS name", subject)
-					}
-				}
-			}
-		}
-	}
-	return nil
 }
 
 func defaults() model.AppConfig {
@@ -687,83 +628,4 @@ func compactStrings(parts []string) []string {
 		}
 	}
 	return output
-}
-
-func normalizeMethods(methods []string) []string {
-	output := compactStrings(methods)
-	for index := range output {
-		output[index] = strings.ToUpper(output[index])
-	}
-	return uniqueStrings(output)
-}
-
-func normalizePathPrefixes(prefixes []string) []string {
-	output := compactStrings(prefixes)
-	for index := range output {
-		if output[index] != "/" {
-			output[index] = strings.TrimRight(output[index], "/")
-		}
-	}
-	return uniqueStrings(output)
-}
-
-func uniqueStrings(values []string) []string {
-	seen := make(map[string]struct{}, len(values))
-	output := make([]string, 0, len(values))
-	for _, value := range values {
-		if _, ok := seen[value]; ok {
-			continue
-		}
-		seen[value] = struct{}{}
-		output = append(output, value)
-	}
-	return output
-}
-
-func validateMethods(field string, methods []string) error {
-	for _, method := range methods {
-		if !validHTTPToken(method) {
-			return fmt.Errorf("%s contains invalid HTTP method %q", field, method)
-		}
-	}
-	return nil
-}
-
-func validHTTPToken(value string) bool {
-	if value == "" {
-		return false
-	}
-	for index := 0; index < len(value); index++ {
-		character := value[index]
-		if character >= 'A' && character <= 'Z' || character >= '0' && character <= '9' {
-			continue
-		}
-		switch character {
-		case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~':
-			continue
-		default:
-			return false
-		}
-	}
-	return true
-}
-
-func validatePathPrefixes(field string, prefixes []string) error {
-	for _, prefix := range prefixes {
-		if !strings.HasPrefix(prefix, "/") || strings.Contains(prefix, "*") {
-			return fmt.Errorf("%s entry %q must start with / and must not contain wildcards", field, prefix)
-		}
-	}
-	return nil
-}
-
-func validateCIDRs(field string, ranges []string) error {
-	for _, source := range ranges {
-		if net.ParseIP(source) == nil {
-			if _, _, err := net.ParseCIDR(source); err != nil {
-				return fmt.Errorf("%s contains invalid IP or CIDR %q", field, source)
-			}
-		}
-	}
-	return nil
 }

@@ -3,14 +3,15 @@ package routes
 import (
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/url"
 	"os"
 	"strings"
 	"sync"
 
+	"github.com/aidockerfarm/gateway/internal/hostname"
 	"github.com/aidockerfarm/gateway/internal/model"
 	"github.com/aidockerfarm/gateway/internal/persistence"
+	"github.com/aidockerfarm/gateway/internal/requestpolicy"
 )
 
 type fileFormat struct {
@@ -344,25 +345,12 @@ func (s *Store) saveLocked() error {
 	return persistence.WriteJSON(s.path, payload, 0o755)
 }
 
-func (s *Store) PersistStaged() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !s.staged {
-		return nil
-	}
-	if err := s.saveLocked(); err != nil {
-		return err
-	}
-	s.staged = false
-	return nil
-}
-
 func validate(route model.RouteConfig) error {
-	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(route.Host)), ".")
+	host := hostname.Normalize(route.Host)
 	if host == "" {
 		return fmt.Errorf("host is required")
 	}
-	if err := validateRouteHost(host); err != nil {
+	if err := hostname.Validate("host", host); err != nil {
 		return err
 	}
 	if err := validateExposure(route.Exposure); err != nil {
@@ -413,99 +401,32 @@ func validateRouteSecurity(security model.RouteSecurityConfig) error {
 	if security.MaxRequestBodyBytes < 0 {
 		return fmt.Errorf("security.maxRequestBodyBytes must not be negative")
 	}
-	for _, method := range security.AdditionalDeniedMethods {
-		if !validHTTPToken(strings.ToUpper(strings.TrimSpace(method))) {
-			return fmt.Errorf("security.additionalDeniedMethods contains invalid HTTP method %q", method)
-		}
-	}
-	for _, prefix := range security.AdditionalDeniedPathPrefixes {
-		prefix = strings.TrimSpace(prefix)
-		if !strings.HasPrefix(prefix, "/") || strings.Contains(prefix, "*") {
-			return fmt.Errorf("security.additionalDeniedPathPrefixes entry %q must start with / and must not contain wildcards", prefix)
-		}
-	}
-	if err := validateIPRanges("security.allowedCidrs", security.AllowedCIDRs); err != nil {
+	if err := requestpolicy.ValidateMethods("security.additionalDeniedMethods", security.AdditionalDeniedMethods); err != nil {
 		return err
 	}
-	return validateIPRanges("security.blockedCidrs", security.BlockedCIDRs)
+	if err := requestpolicy.ValidatePathPrefixes("security.additionalDeniedPathPrefixes", security.AdditionalDeniedPathPrefixes); err != nil {
+		return err
+	}
+	if err := requestpolicy.ValidateCIDRs("security.allowedCidrs", security.AllowedCIDRs); err != nil {
+		return err
+	}
+	return requestpolicy.ValidateCIDRs("security.blockedCidrs", security.BlockedCIDRs)
 }
 
-func validHTTPToken(value string) bool {
-	if value == "" {
-		return false
-	}
-	for index := 0; index < len(value); index++ {
-		character := value[index]
-		if character >= 'A' && character <= 'Z' || character >= '0' && character <= '9' {
-			continue
-		}
-		switch character {
-		case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~':
-			continue
-		default:
-			return false
-		}
-	}
-	return true
-}
-
-func validateIPRanges(field string, ranges []string) error {
-	for _, source := range ranges {
-		source = strings.TrimSpace(source)
-		if net.ParseIP(source) == nil {
-			if _, _, err := net.ParseCIDR(source); err != nil {
-				return fmt.Errorf("%s contains invalid IP or CIDR %q", field, source)
-			}
-		}
-	}
-	return nil
-}
-
-// ValidateHost reports whether host is a fully qualified DNS name with at most
-// one left-most wildcard label.
-func ValidateHost(host string) error {
-	return validateRouteHost(strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), "."))
-}
-
-func validateRouteHost(host string) error {
-	name := host
-	if strings.HasPrefix(host, "*.") {
-		name = strings.TrimPrefix(host, "*.")
-	}
-	if strings.Contains(name, "*") || strings.ContainsAny(name, "/:") || len(name) > 253 {
-		return fmt.Errorf("host %q must be a DNS name with at most one left-most wildcard", host)
-	}
-	labels := strings.Split(name, ".")
-	if len(labels) < 2 {
-		return fmt.Errorf("host %q must be a fully qualified DNS name", host)
-	}
-	for _, label := range labels {
-		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
-			return fmt.Errorf("host %q is not a valid DNS name", host)
-		}
-		for _, character := range label {
-			if character < 'a' || character > 'z' {
-				if character < '0' || character > '9' {
-					if character != '-' {
-						return fmt.Errorf("host %q is not a valid DNS name", host)
-					}
-				}
-			}
-		}
-	}
-	return nil
+func normalizeRouteSecurity(security *model.RouteSecurityConfig) {
+	security.AdditionalDeniedMethods = requestpolicy.Methods(security.AdditionalDeniedMethods)
+	security.AdditionalDeniedPathPrefixes = requestpolicy.PathPrefixes(security.AdditionalDeniedPathPrefixes)
+	security.AllowedCIDRs = requestpolicy.CIDRs(security.AllowedCIDRs)
+	security.BlockedCIDRs = requestpolicy.CIDRs(security.BlockedCIDRs)
 }
 
 func normalize(route *model.RouteConfig) {
-	route.Host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(route.Host)), ".")
+	route.Host = hostname.Normalize(route.Host)
 	route.PathPrefix = normalizePathPrefix(route.PathPrefix)
 	for index := range route.Upstreams {
 		route.Upstreams[index].URL = strings.TrimSpace(route.Upstreams[index].URL)
 	}
-	route.Security.AdditionalDeniedMethods = normalizeMethods(route.Security.AdditionalDeniedMethods)
-	route.Security.AdditionalDeniedPathPrefixes = normalizePathPrefixes(route.Security.AdditionalDeniedPathPrefixes)
-	route.Security.AllowedCIDRs = normalizeStrings(route.Security.AllowedCIDRs)
-	route.Security.BlockedCIDRs = normalizeStrings(route.Security.BlockedCIDRs)
+	normalizeRouteSecurity(&route.Security)
 	route.Exposure = strings.ToLower(strings.TrimSpace(route.Exposure))
 	if route.Source == "" {
 		route.Source = "explicit"
@@ -532,47 +453,6 @@ func normalize(route *model.RouteConfig) {
 		route.Public = false
 		route.Protected = false
 	}
-}
-
-func normalizeMethods(methods []string) []string {
-	output := normalizeStrings(methods)
-	for index := range output {
-		output[index] = strings.ToUpper(output[index])
-	}
-	return uniqueStrings(output)
-}
-
-func normalizePathPrefixes(prefixes []string) []string {
-	output := normalizeStrings(prefixes)
-	for index := range output {
-		if output[index] != "/" {
-			output[index] = strings.TrimRight(output[index], "/")
-		}
-	}
-	return uniqueStrings(output)
-}
-
-func normalizeStrings(values []string) []string {
-	output := make([]string, 0, len(values))
-	for _, value := range values {
-		if value = strings.TrimSpace(value); value != "" {
-			output = append(output, value)
-		}
-	}
-	return uniqueStrings(output)
-}
-
-func uniqueStrings(values []string) []string {
-	seen := make(map[string]struct{}, len(values))
-	output := make([]string, 0, len(values))
-	for _, value := range values {
-		if _, ok := seen[value]; ok {
-			continue
-		}
-		seen[value] = struct{}{}
-		output = append(output, value)
-	}
-	return output
 }
 
 func sourceOr(value string, fallback string) string {

@@ -4,9 +4,11 @@ const { join } = require('node:path');
 const { test } = require('node:test');
 const { runInNewContext } = require('node:vm');
 
+const consoleScripts = ['i18n.js', 'app.js'].map(name => readFileSync(join(__dirname, 'static', name), 'utf8')).join('\n');
+
 function createApp({ signedIn = true, storage = new Map(), fetch } = {}) {
   let factory;
-  runInNewContext(readFileSync(join(__dirname, 'static/app.js'), 'utf8'), {
+  runInNewContext(consoleScripts, {
     navigator: { language: 'en' },
     document: { documentElement: {}, addEventListener: (_, callback) => callback() },
     window: { scrollTo() {} }, fetch, URL,

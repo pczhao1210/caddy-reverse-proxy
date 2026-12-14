@@ -211,9 +211,6 @@ func (s *Server) applyLiveConfig(cfg model.AppConfig) {
 	s.cfg = cfg
 	s.invalidateCertificateSampleLocked()
 	s.mu.Unlock()
-	if updater, ok := s.reconciler.(runtimeConfigUpdater); ok {
-		updater.UpdateConfig(cfg)
-	}
 }
 
 func (s *Server) commitLiveConfig(w http.ResponseWriter, r *http.Request, cfg model.AppConfig, release func(), persist func() error) (model.ReconcileResult, bool) {

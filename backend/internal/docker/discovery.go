@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net"
 	"net/http"
 	"sort"
@@ -13,17 +12,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aidockerfarm/gateway/internal/hostname"
 	"github.com/aidockerfarm/gateway/internal/model"
-	"github.com/aidockerfarm/gateway/internal/routes"
 )
 
 var ErrGatewayUnavailable = errors.New("gateway container could not be identified")
 
 type Discoverer struct {
-	cfg     model.DockerConfig
 	client  *http.Client
 	baseURL string
-	logger  *slog.Logger
 }
 
 type containerPayload struct {
@@ -49,13 +46,11 @@ type portPayload struct {
 	Type        string `json:"Type"`
 }
 
-func NewDiscoverer(cfg model.DockerConfig, logger *slog.Logger) *Discoverer {
+func NewDiscoverer(cfg model.DockerConfig) *Discoverer {
 	if cfg.Endpoint != "" {
 		return &Discoverer{
-			cfg:     cfg,
 			client:  &http.Client{Timeout: 10 * time.Second},
 			baseURL: strings.TrimRight(cfg.Endpoint, "/"),
-			logger:  logger,
 		}
 	}
 	transport := &http.Transport{
@@ -64,13 +59,11 @@ func NewDiscoverer(cfg model.DockerConfig, logger *slog.Logger) *Discoverer {
 		},
 	}
 	return &Discoverer{
-		cfg: cfg,
 		client: &http.Client{
 			Transport: transport,
 			Timeout:   10 * time.Second,
 		},
 		baseURL: "http://docker",
-		logger:  logger,
 	}
 }
 
@@ -163,22 +156,17 @@ func toService(container containerPayload) model.ContainerService {
 	return model.ContainerService{ID: container.ID, Name: cleanName(container.Names), Image: container.Image, State: container.State, Status: container.Status, Labels: container.Labels, Ports: ports, Networks: networks, NetworkEndpoints: endpoints, NetworkAddresses: addresses}
 }
 
-func routeFromLabels(service model.ContainerService, gatewayNetworks []string) (model.RouteConfig, bool) {
-	route, problem := routeFromLabelsWithReason(service, gatewayNetworks)
-	return route, problem == ""
-}
-
 func routeFromLabelsWithReason(service model.ContainerService, gatewayNetworks []string) (model.RouteConfig, string) {
 	const invalidLabels = "automatic route skipped: no reachable shared-network address or invalid routing labels"
 	labels := service.Labels
 	if !labelTrue(labels["caddy.enable"]) {
 		return model.RouteConfig{}, "automatic route disabled"
 	}
-	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(labels["caddy.host"])), ".")
+	host := hostname.Normalize(labels["caddy.host"])
 	if host == "" {
 		return model.RouteConfig{}, invalidLabels
 	}
-	if err := routes.ValidateHost(host); err != nil {
+	if err := hostname.Validate("host", host); err != nil {
 		return model.RouteConfig{}, "automatic route skipped: " + err.Error()
 	}
 	port := labels["caddy.port"]
@@ -211,7 +199,7 @@ func routeFromLabelsWithReason(service model.ContainerService, gatewayNetworks [
 	}
 	healthPath := strings.TrimSpace(labels["caddy.health_path"])
 	return model.RouteConfig{
-		ID:         "docker-" + shortID(service.ID),
+		ID:         "docker-" + ShortID(service.ID),
 		Host:       host,
 		Exposure:   exposure,
 		Enabled:    true,
@@ -232,7 +220,7 @@ func cleanName(names []string) string {
 	return strings.TrimPrefix(names[0], "/")
 }
 
-func shortID(id string) string {
+func ShortID(id string) string {
 	if len(id) <= 12 {
 		return id
 	}

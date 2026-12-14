@@ -110,6 +110,7 @@ Host 网络模式可以代理上游，但权衡不同：
 
 | Target | Purpose |
 |---|---|
+| `make check` | 本机 Go vet/race、Console 与脚本测试、Shell 语法和两套示例 Compose 配置检查。需要模块指定的 Go 工具链、CGO、Node、jq、Bash 和 Docker Compose CLI，不启动容器栈。 |
 | `make test` | 在 Go 工具链容器中运行测试。 |
 | `make docker-build` | 构建 `IMAGE`，默认 `pczhao1210/caddy-reverse-proxy:latest`。 |
 | `make docker-build-companions` | 在本地构建受控 socket-proxy 与示例 httpbin 镜像，不发布镜像。 |
@@ -122,6 +123,9 @@ Host 网络模式可以代理上游，但权衡不同：
 | `make azure-vm-deploy` | 交互创建并启动独立 Azure VM 网关。 |
 | `make test-e2e` | 构建一次性 Compose 项目，使用随机回环端口、临时状态，不挂 Docker socket。检查确认前不能命中、确认后能收到后端专属标记。请在获准的测试机上运行。 |
 | `make compose-down` | 停止 VM 示例栈。 |
+| `make compose-down-proxy` | 停止独立的 socket-proxy 示例栈。 |
+
+两套示例通过 [docker-compose.base.yml](../deploy/vm/docker-compose.base.yml) 共享管理域名、证书域名和 DNS challenge 等设置。请使用各自的 Make 入口，不要直接运行基础文件。只有直连示例为网关挂载 Docker socket。除非同步调整端口映射与健康探针，否则容器内监听请保持 80/443/8080；`GATEWAY_MANAGEMENT_PORT` 仅修改宿主机回环端口。
 
 默认构建与推送目标为已发布的 Docker Hub 仓库：
 
@@ -133,6 +137,8 @@ make docker-push
 发布到其他仓库或不可变 tag 时覆盖 `IMAGE`。
 
 ## 多架构发布
+
+镜像工作流须先通过 `make check` 才会启动两个原生构建任务。原生镜像构建使用新编译的定制 Caddy 二进制运行真实 Caddy 测试；交叉构建会跳过异架构目标的该运行步骤。本机检查和镜像冒烟测试都不能替代隔离路由 E2E。
 
 **单架构机器推荐方式：** `./start.sh build` 和 `./start.sh push` 默认触发 [Gateway image 工作流](../.github/workflows/gateway-image.yml) 后立即返回，不使用本机 Docker、仓库凭据或模拟器。工作流须已进入默认分支。本机通过 `gh auth login` 登录具有 Actions 写权限的 GitHub 账号，先提交并推送源码分支。启动脚本核对远端分支与本地 `HEAD`，工作流再次校验预期 SHA。派发成功不表示构建或发布成功。
 

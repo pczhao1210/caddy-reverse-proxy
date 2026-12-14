@@ -36,6 +36,12 @@ This document tracks what is currently implemented and what still needs to be co
 
 ## Further Hardening
 
+### Review fixes and regression gates (2026-12-14)
+
+- Added file compensation, guarded resource cleanup, reliable routing previews and ZIP transfers, and commit-scoped API locking. Indexed route compilation and deduplicated certificate endpoints replace repeated work. See [operations](operations.md#routing-ui-semantics) and [deployment](deployment.md).
+- Local Go tests, race/vet and 93 Node tests passed, including simulated lifecycle operations and Compose configuration checks. A loopback Admin fixture accepted a 2,000-rule snapshot and its reduction to one rule; an oversized candidate left the previous revision intact. Chromium with synthetic API data verified discovery warnings, issuer switching and routing logs at desktop (English) and 390 px (Chinese) widths.
+- Next gate: run the [image workflow](../.github/workflows/gateway-image.yml) on a pushed revision to exercise the new native Caddy test step on both architectures. The matching local binary, isolated Compose E2E, hosted builds and live Azure/ACME were not exercised in this review.
+
 ### Native GitHub Actions Image Builds (2026-12-08)
 
 - The launcher dispatches the pushed commit and returns by default; `--follow` watches that exact run. AMD64 and ARM64 images are built and checked on separate native runners. Build-only exports images, while publication verifies both child digests and the unchanged target before promoting `latest`.

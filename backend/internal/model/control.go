@@ -5,7 +5,31 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/aidockerfarm/gateway/internal/hostname"
 )
+
+func (cfg AzureConfig) NormalizedDNSZones() []AzureDNSZoneConfig {
+	zones := make([]AzureDNSZoneConfig, 0, len(cfg.DNSZones)+1)
+	seen := make(map[string]bool, len(cfg.DNSZones)+1)
+	add := func(zone AzureDNSZoneConfig) {
+		zone.Name = hostname.Normalize(zone.Name)
+		if zone.Name == "" || seen[zone.Name] {
+			return
+		}
+		zone.ResourceGroup = strings.TrimSpace(zone.ResourceGroup)
+		if zone.ResourceGroup == "" {
+			zone.ResourceGroup = strings.TrimSpace(cfg.ResourceGroup)
+		}
+		seen[zone.Name] = true
+		zones = append(zones, zone)
+	}
+	for _, zone := range cfg.DNSZones {
+		add(zone)
+	}
+	add(AzureDNSZoneConfig{Name: cfg.DNSZoneName})
+	return zones
+}
 
 func (cfg AppConfig) ManagementPort(port int) bool {
 	if port <= 0 {
@@ -28,10 +52,9 @@ func (cfg AppConfig) ManagementPort(port int) bool {
 }
 
 func (control ControlConfig) BusinessRoutes(input []RouteConfig) (visible []RouteConfig, ignored []string) {
-	normalize := func(host string) string { return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".") }
-	host := normalize(control.ManagementHost)
+	host := hostname.Normalize(control.ManagementHost)
 	for _, route := range input {
-		if host != "" && normalize(route.Host) == host {
+		if host != "" && hostname.Normalize(route.Host) == host {
 			ignored = append(ignored, route.ID)
 		} else {
 			visible = append(visible, route)

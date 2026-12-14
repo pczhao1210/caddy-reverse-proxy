@@ -6,10 +6,11 @@ HTTPBIN_IMAGE ?= caddy-reverse-proxy-httpbin:2.26.0-go1.27.4
 BACKEND_DIR := backend
 ENV_FILE ?= .env
 
-.PHONY: help test test-e2e docker-build docker-build-companions docker-push docker-run compose-up compose-up-proxy compose-prod-up compose-prod-down compose-down azure-vm-deploy container-deploy
+.PHONY: help check test test-e2e docker-build docker-build-companions docker-push docker-run compose-up compose-up-proxy compose-prod-up compose-prod-down compose-down compose-down-proxy azure-vm-deploy container-deploy
 
 help:
 	@printf '%s\n' 'Targets:'
+	@printf '%s\n' '  check         Run native Go race/vet, Console, script and Compose configuration checks'
 	@printf '%s\n' '  test          Run Go tests in a Go toolchain container'
 	@printf '%s\n' '  docker-build  Build the single platform gateway image'
 	@printf '%s\n' '  docker-build-companions Build patched socket proxy and sample httpbin locally'
@@ -23,6 +24,16 @@ help:
 	@printf '%s\n' '  container-deploy Deploy only the gateway container on this machine'
 	@printf '%s\n' '  test-e2e      Verify draft and applied traffic with a disposable Compose project'
 	@printf '%s\n' '  compose-down  Stop the VM profile sample stack'
+	@printf '%s\n' '  compose-down-proxy Stop the socket-proxy sample stack'
+
+check:
+	cd $(BACKEND_DIR) && go vet ./... && go test -race ./...
+	node --test backend/internal/ui/app.test.cjs scripts/*.test.cjs
+	sh -n start.sh
+	sh -n scripts/publish-multiarch.sh
+	sh -n scripts/scan-image.sh
+	sh -n scripts/e2e-caddy-routing.sh
+	bash -n deploy/vm/deploy.sh
 
 test:
 	docker run --rm -v "$$(pwd)/$(BACKEND_DIR):/src" -w /src golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 go test ./...
@@ -50,13 +61,12 @@ docker-run:
 		-v /var/run/docker.sock:/var/run/docker.sock:ro \
 		$(IMAGE)
 
-compose-up:
-	@test -f $(ENV_FILE) || { printf '%s\n' 'Missing $(ENV_FILE). Create one first, for example: cp .env.example .env' >&2; exit 1; }
-	IMAGE=$(IMAGE) docker compose --env-file $(ENV_FILE) -f deploy/vm/docker-compose.yml up --build
+compose-up compose-down: SAMPLE_COMPOSE := deploy/vm/docker-compose.yml
+compose-up-proxy compose-down-proxy: SAMPLE_COMPOSE := deploy/vm/docker-compose.socket-proxy.yml
 
-compose-up-proxy:
-	@test -f $(ENV_FILE) || { printf '%s\n' 'Missing $(ENV_FILE). Create one first, for example: cp .env.example .env' >&2; exit 1; }
-	IMAGE=$(IMAGE) docker compose --env-file $(ENV_FILE) -f deploy/vm/docker-compose.socket-proxy.yml up --build
+compose-up compose-up-proxy:
+	@test -f "$(ENV_FILE)" || { printf '%s\n' 'Missing $(ENV_FILE). Create one first, for example: cp .env.example .env' >&2; exit 1; }
+	IMAGE="$(IMAGE)" docker compose --env-file "$(ENV_FILE)" -f "$(SAMPLE_COMPOSE)" up --build
 
 compose-prod-up:
 	@test -f $(ENV_FILE) || { printf '%s\n' 'Missing $(ENV_FILE). Create one first, for example: cp .env.example .env' >&2; exit 1; }
@@ -71,9 +81,9 @@ compose-prod-down:
 	@test -f $(ENV_FILE) || { printf '%s\n' 'Missing $(ENV_FILE).' >&2; exit 1; }
 	GATEWAY_ENV_FILE=$(abspath $(ENV_FILE)) IMAGE=$(IMAGE) docker compose --env-file $(ENV_FILE) -f deploy/vm/docker-compose.production.yml down
 
-compose-down:
-	@test -f $(ENV_FILE) || { printf '%s\n' 'Missing $(ENV_FILE). Create one first, for example: cp .env.example .env' >&2; exit 1; }
-	IMAGE=$(IMAGE) docker compose --env-file $(ENV_FILE) -f deploy/vm/docker-compose.yml down
+compose-down compose-down-proxy:
+	@test -f "$(ENV_FILE)" || { printf '%s\n' 'Missing $(ENV_FILE). Create one first, for example: cp .env.example .env' >&2; exit 1; }
+	IMAGE="$(IMAGE)" docker compose --env-file "$(ENV_FILE)" -f "$(SAMPLE_COMPOSE)" down
 
 azure-vm-deploy:
 	DEPLOY_MODE=azure-vm bash deploy/vm/deploy.sh

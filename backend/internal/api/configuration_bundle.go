@@ -163,15 +163,12 @@ func (s *Server) importConfigurationBundle(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	wasPending := s.routingChangesPending()
-	s.markRoutingChangesPending()
-	if err := s.store.StageResources(candidateStore.Resources()); err != nil {
-		if !wasPending {
-			s.clearRoutingChangesPending()
-		}
+	resources := candidateStore.Resources()
+	if err := s.store.StageResources(resources); err != nil {
 		writeError(w, http.StatusInternalServerError, "stage routes: "+err.Error())
 		return
 	}
+	s.reviewGeneration++
 	s.setConfigurationImportDraft(&configurationImportDraft{
 		ID:                        rand.Text(),
 		PreviousDesired:           previousDesired,
@@ -182,16 +179,16 @@ func (s *Server) importConfigurationBundle(w http.ResponseWriter, r *http.Reques
 		PreviousCertificatePolicy: previousCertificatePolicy,
 	})
 	s.audit("configuration.import.staged", map[string]any{
-		"listeners":           len(candidateStore.Listeners()),
-		"backendPools":        len(candidateStore.BackendPools()),
-		"routingRules":        len(candidateStore.RoutingRules()),
+		"listeners":           len(resources.Listeners),
+		"backendPools":        len(resources.BackendPools),
+		"routingRules":        len(resources.RoutingRules),
 		"certificateSubjects": len(certificatePolicy.Subjects),
 	})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"pendingApply":        true,
-		"listeners":           len(candidateStore.Listeners()),
-		"backendPools":        len(candidateStore.BackendPools()),
-		"routingRules":        len(candidateStore.RoutingRules()),
+		"listeners":           len(resources.Listeners),
+		"backendPools":        len(resources.BackendPools),
+		"routingRules":        len(resources.RoutingRules),
 		"certificateSubjects": len(certificatePolicy.Subjects),
 		"secretsPreserved":    true,
 	})

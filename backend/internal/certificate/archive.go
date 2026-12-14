@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aidockerfarm/gateway/internal/hostname"
 	"github.com/caddyserver/certmagic"
 )
 
@@ -63,7 +64,7 @@ func (i *Inspector) Archive(ctx context.Context, id, fingerprint string, config 
 	defer cancel()
 	lockNames := []string{"storage_clean"}
 	for _, subject := range target.Subjects {
-		lockNames = append(lockNames, "issue_cert_"+normalizeName(subject))
+		lockNames = append(lockNames, "issue_cert_"+hostname.Normalize(subject))
 	}
 	slices.Sort(lockNames)
 	lockNames = slices.Compact(lockNames)

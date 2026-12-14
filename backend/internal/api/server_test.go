@@ -21,6 +21,7 @@ import (
 	"github.com/aidockerfarm/gateway/internal/caddy"
 	"github.com/aidockerfarm/gateway/internal/certificate"
 	appconfig "github.com/aidockerfarm/gateway/internal/config"
+	"github.com/aidockerfarm/gateway/internal/docker"
 	"github.com/aidockerfarm/gateway/internal/logs"
 	"github.com/aidockerfarm/gateway/internal/model"
 	"github.com/aidockerfarm/gateway/internal/reconcile"
@@ -103,11 +104,9 @@ func (s *testCertificateStore) Save(certificate model.CertificateConfig) error {
 }
 
 type testCertificateReconciler struct {
-	certificate        model.CertificateConfig
 	config             model.AppConfig
 	syncCalls          int
 	preservedSyncCalls int
-	routingPending     bool
 	runtimeConfig      []byte
 }
 
@@ -203,32 +202,11 @@ func (r *testCertificateReconciler) SyncConfigWithCommit(_ context.Context, cfg 
 		return model.ReconcileResult{Error: err.Error()}
 	}
 	r.config = cfg
-	r.certificate = cfg.Gateway.Certificate
 	return model.ReconcileResult{CaddyLoaded: true}
 }
 
 func (r *testCertificateReconciler) Last() model.ReconcileResult {
 	return model.ReconcileResult{}
-}
-
-func (r *testCertificateReconciler) UpdateCertificate(certificate model.CertificateConfig) {
-	r.certificate = certificate
-}
-
-func (r *testCertificateReconciler) UpdateConfig(config model.AppConfig) {
-	r.config = config
-}
-
-func (r *testCertificateReconciler) MarkRoutingChangesPending() {
-	r.routingPending = true
-}
-
-func (r *testCertificateReconciler) ClearRoutingChangesPending() {
-	r.routingPending = false
-}
-
-func (r *testCertificateReconciler) RoutingChangesPending() bool {
-	return r.routingPending
 }
 
 type testRuntimeStatus struct {
@@ -371,8 +349,8 @@ func TestConfigurationBundleImportPersistsOnlyAfterManualApply(t *testing.T) {
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"pendingApply":true`) {
 		t.Fatalf("POST configuration bundle status = %d, body = %s", response.Code, response.Body.String())
 	}
-	if reconciler.syncCalls != 0 || !reconciler.routingPending {
-		t.Fatalf("import syncCalls = %d, pending = %t", reconciler.syncCalls, reconciler.routingPending)
+	if reconciler.syncCalls != 0 || !store.Pending() || !store.Staged() {
+		t.Fatalf("import syncCalls = %d, pending = %t", reconciler.syncCalls, store.Pending())
 	}
 	if got := store.List(); len(got) != 1 || got[0].Host != "imported.example.com" {
 		t.Fatalf("staged routes = %#v", got)
@@ -398,8 +376,8 @@ func TestConfigurationBundleImportPersistsOnlyAfterManualApply(t *testing.T) {
 	if applyResponse.Code != http.StatusOK || strings.Contains(applyResponse.Body.String(), `"error":`) {
 		t.Fatalf("POST reconcile status = %d, body = %s", applyResponse.Code, applyResponse.Body.String())
 	}
-	if reconciler.syncCalls != 1 || reconciler.routingPending {
-		t.Fatalf("apply syncCalls = %d, pending = %t", reconciler.syncCalls, reconciler.routingPending)
+	if reconciler.syncCalls != 1 || store.Pending() || store.Staged() {
+		t.Fatalf("apply syncCalls = %d, pending = %t", reconciler.syncCalls, store.Pending())
 	}
 	afterApply := routes.NewStore(path)
 	if err := afterApply.Load(); err != nil {
@@ -437,7 +415,7 @@ func TestConfigurationBundleApplyPersistenceFailureKeepsDraftAndRollsBack(t *tes
 	importedSettings.Security.MaxRequestBodyBytes = 5 * 1024 * 1024
 	settingsStore := &testSettingsStore{settings: currentSettings, found: true}
 	certificateStore := &testCertificateStore{certificate: config.Gateway.Certificate, err: errors.New("certificate disk full")}
-	reconciler := &testCertificateReconciler{routingPending: true}
+	reconciler := &testCertificateReconciler{}
 	server := NewServer(Options{
 		Config:           config,
 		Store:            store,
@@ -457,7 +435,7 @@ func TestConfigurationBundleApplyPersistenceFailureKeepsDraftAndRollsBack(t *tes
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "certificate disk full") {
 		t.Fatalf("POST reconcile status = %d, body = %s", response.Code, response.Body.String())
 	}
-	if !reconciler.routingPending || !server.configurationImportPending() {
+	if !store.Pending() || !store.Staged() || !server.configurationImportPending() {
 		t.Fatalf("failed persistence cleared pending state")
 	}
 	if settingsStore.settings.Security.MaxRequestBodyBytes != currentSettings.Security.MaxRequestBodyBytes {
@@ -612,8 +590,8 @@ func TestRoutingResourceAPILifecycle(t *testing.T) {
 	if response.Code != http.StatusCreated {
 		t.Fatalf("POST /api/routing-rules status = %d, body = %s", response.Code, response.Body.String())
 	}
-	if !strings.Contains(response.Body.String(), `"pendingApply":true`) || reconciler.syncCalls != 0 || !reconciler.routingPending {
-		t.Fatalf("route create response = %s, syncCalls = %d, pending = %t", response.Body.String(), reconciler.syncCalls, reconciler.routingPending)
+	if !strings.Contains(response.Body.String(), `"pendingApply":true`) || reconciler.syncCalls != 0 || !store.Pending() {
+		t.Fatalf("route create response = %s, syncCalls = %d, pending = %t", response.Body.String(), reconciler.syncCalls, store.Pending())
 	}
 	compiled := store.List()
 	if len(compiled) != 1 || compiled[0].Host != "app.example.com" || compiled[0].Upstreams[0].URL != "http://10.0.0.4:8080" {
@@ -643,8 +621,8 @@ func TestRoutingResourceAPILifecycle(t *testing.T) {
 	if response = request(http.MethodPost, "/api/reconcile", ""); response.Code != http.StatusOK {
 		t.Fatalf("POST /api/reconcile status = %d, body = %s", response.Code, response.Body.String())
 	}
-	if reconciler.syncCalls != 1 || reconciler.routingPending {
-		t.Fatalf("manual reconcile calls = %d, pending = %t", reconciler.syncCalls, reconciler.routingPending)
+	if reconciler.syncCalls != 1 || store.Pending() {
+		t.Fatalf("manual reconcile calls = %d, pending = %t", reconciler.syncCalls, store.Pending())
 	}
 }
 
@@ -657,16 +635,20 @@ func TestLegacyRouteMutationStagesWithoutSync(t *testing.T) {
 	if response.Code != http.StatusCreated {
 		t.Fatalf("POST /api/routes status = %d, body = %s", response.Code, response.Body.String())
 	}
-	if !strings.Contains(response.Body.String(), `"pendingApply":true`) || reconciler.syncCalls != 0 || !reconciler.routingPending {
-		t.Fatalf("legacy route response = %s, syncCalls = %d, pending = %t", response.Body.String(), reconciler.syncCalls, reconciler.routingPending)
+	if !strings.Contains(response.Body.String(), `"pendingApply":true`) || reconciler.syncCalls != 0 || !store.Pending() {
+		t.Fatalf("legacy route response = %s, syncCalls = %d, pending = %t", response.Body.String(), reconciler.syncCalls, store.Pending())
 	}
 }
 
 func TestSecuritySettingsPersistAndUpdateRuntimeConfig(t *testing.T) {
 	config := settingsTestConfig()
 	settingsStore := &testSettingsStore{settings: appconfig.SettingsFromConfig(config), found: true}
-	reconciler := &testCertificateReconciler{routingPending: true}
-	handler := NewServer(Options{Config: config, Reconciler: reconciler, SettingsStore: settingsStore}).Handler()
+	reconciler := &testCertificateReconciler{}
+	store := routes.NewStore("")
+	if err := store.ReplaceResources(configurationTestResources("draft.example.test", "127.0.0.1")); err != nil {
+		t.Fatal(err)
+	}
+	handler := NewServer(Options{Config: config, Store: store, Reconciler: reconciler, SettingsStore: settingsStore}).Handler()
 	body := `{"security":{"enabled":true,"maxRequestBodyBytes":2097152,"deniedMethods":["TRACE"],"deniedPathPrefixes":["/.git"],"allowedCidrs":[],"blockedCidrs":["203.0.113.0/24"]},"internalSourceRanges":["10.0.0.0/8"],"protectedRoutes":{"allowBearerToken":true,"allowAdminTokenHeader":false}}`
 	request := authenticatedRequest(http.MethodPut, "/api/settings/security", body, "old-token-0123456789abcdefghijklmnopqr")
 	response := httptest.NewRecorder()
@@ -680,8 +662,8 @@ func TestSecuritySettingsPersistAndUpdateRuntimeConfig(t *testing.T) {
 	if reconciler.config.Security.MaxRequestBodyBytes != 2*1024*1024 || reconciler.config.Auth.ProtectedRoutes.AllowAdminTokenHeader {
 		t.Fatalf("runtime config = %#v", reconciler.config)
 	}
-	if reconciler.preservedSyncCalls != 1 || reconciler.syncCalls != 0 || !reconciler.routingPending {
-		t.Fatalf("security sync calls = preserved %d manual %d, pending = %t", reconciler.preservedSyncCalls, reconciler.syncCalls, reconciler.routingPending)
+	if reconciler.preservedSyncCalls != 1 || reconciler.syncCalls != 0 || !store.Pending() {
+		t.Fatalf("security sync calls = preserved %d manual %d, pending = %t", reconciler.preservedSyncCalls, reconciler.syncCalls, store.Pending())
 	}
 }
 
@@ -1115,7 +1097,7 @@ func TestWithoutGatewayContainerFiltersContainerAndRouteHint(t *testing.T) {
 		{ID: "workload-id", Name: "workload"},
 	}
 	hints := []model.RouteConfig{
-		{ID: "docker-" + shortID(gatewayID)},
+		{ID: "docker-" + docker.ShortID(gatewayID)},
 		{ID: "docker-workload"},
 	}
 
@@ -1245,7 +1227,7 @@ func TestCertificateUpdatePreservesAndDoesNotReturnClientSecret(t *testing.T) {
 	if got := store.certificate.DNSChallenge.Azure.ClientSecret; got != "existing-secret" {
 		t.Fatalf("saved client secret = %q, want preserved secret", got)
 	}
-	if got := reconciler.certificate.DNSChallenge.Azure.ClientSecret; got != "existing-secret" {
+	if got := reconciler.config.Gateway.Certificate.DNSChallenge.Azure.ClientSecret; got != "existing-secret" {
 		t.Fatalf("applied client secret = %q, want preserved secret", got)
 	}
 	if strings.Contains(response.Body.String(), "existing-secret") || strings.Contains(response.Body.String(), "clientSecret\"") {

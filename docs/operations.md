@@ -110,6 +110,7 @@ Use explicit routes for host-local upstreams, for example `http://127.0.0.1:3000
 
 | Target | Purpose |
 |---|---|
+| `make check` | Native Go vet/race, Console and script tests, shell syntax and both sample Compose configurations. Requires the module's Go toolchain, CGO, Node, jq, Bash and the Docker Compose CLI. Does not start a stack. |
 | `make test` | Run Go tests in a Go toolchain container. |
 | `make docker-build` | Build `IMAGE`, default `pczhao1210/caddy-reverse-proxy:latest`. |
 | `make docker-build-companions` | Build the controlled socket-proxy and sample httpbin images locally; does not publish them. |
@@ -122,6 +123,9 @@ Use explicit routes for host-local upstreams, for example `http://127.0.0.1:3000
 | `make azure-vm-deploy` | Interactively create and start a standalone Azure VM gateway. |
 | `make test-e2e` | Build a disposable Compose project with random loopback ports, temporary state and no Docker socket. Verify a backend-specific marker is absent before confirmation and present after it. Use an approved test host. |
 | `make compose-down` | Stop the VM sample stack. |
+| `make compose-down-proxy` | Stop the separate socket-proxy sample stack. |
+
+The two samples extend [docker-compose.base.yml](../deploy/vm/docker-compose.base.yml) for common settings, including the management hostname, certificate subjects and DNS challenge settings. Use the profile-specific targets, not the base file. Only the direct sample mounts a Docker socket into the gateway. Keep the internal listeners on 80/443/8080 unless you also adapt the port mappings and health probe; `GATEWAY_MANAGEMENT_PORT` changes only the host-side loopback port.
 
 The default build and push target is the published Docker Hub repository:
 
@@ -133,6 +137,8 @@ make docker-push
 Override `IMAGE` when publishing another repository or immutable tag.
 
 ## Multi-Architecture Publishing
+
+The image workflow gates both native jobs on `make check`. Native image builds run the real Caddy tests against the newly built custom binary. A cross-build skips that runtime step for a foreign target; neither those host-side tests nor the image smoke test replace isolated routing E2E.
 
 **From a single-architecture machine:** `./start.sh build` and `./start.sh push` dispatch the [Gateway image workflow](../.github/workflows/gateway-image.yml) and return by default. Neither uses local Docker, registry credentials or emulation. The workflow must already be on the default branch. Sign in with `gh auth login` using an account with Actions write access; commit and push the source branch first. The launcher checks its tip against local `HEAD`, and the workflow checks the expected SHA again. A successful dispatch is not a successful build or release.
 

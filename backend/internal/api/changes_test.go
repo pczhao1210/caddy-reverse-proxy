@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -239,6 +240,42 @@ func TestReviewedPublishRetryDiscardAndRollbackAcrossRestart(t *testing.T) {
 	desired, restored, old := restarted.store.Versions()
 	if restarted.store.Pending() || desired.Revision != current.Revision+1 || restored.Routes[0].Host != "first.example.test" || old.Revision != current.Revision {
 		t.Fatal("rollback did not restore the reviewed resources as a new revision")
+	}
+}
+
+func TestLargeBundleCanBeReviewedPublishedAndReduced(t *testing.T) {
+	f := newReviewFixture(t, "")
+	resources := configurationTestResources("app.example.test", "127.0.0.1")
+	rule := resources.RoutingRules[0]
+	rule.Exposure = "protected"
+	resources.RoutingRules = nil
+	for i := range 2000 {
+		rule.ID = fmt.Sprintf("rule-%05d", i)
+		rule.Name = "Application " + rule.ID
+		rule.PathPrefix = fmt.Sprintf("/app/%d", i)
+		resources.RoutingRules = append(resources.RoutingRules, rule)
+	}
+	settings := appconfig.SettingsFromConfig(f.cfg)
+	settings.Security.DeniedMethods = []string{"TRACE", "CONNECT"}
+	data, err := appconfig.ExportConfigurationBundle(resources, settings, f.cfg.Gateway.Certificate, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.request("POST", "/api/settings/configuration", string(data), 200, nil)
+	if result := f.confirm("apply", f.review("apply"), 200); !result.Committed || result.AppliedRoutes != 2000 {
+		t.Fatalf("large apply failed: %s", result.Error)
+	}
+	exported := f.request("GET", "/api/settings/configuration", "", 200, nil)
+	roundTrip, err := appconfig.ParseConfigurationBundle(exported)
+	if err != nil || len(roundTrip.Routes.RoutingRules) != 2000 {
+		t.Fatal("cannot read exported routing set", err)
+	}
+	roundTrip.Routes.RoutingRules = roundTrip.Routes.RoutingRules[:1]
+	if err := f.store.ReplaceResources(roundTrip.Routes); err != nil {
+		t.Fatal(err)
+	}
+	if result := f.confirm("apply", f.review("apply"), 200); !result.Committed || result.AppliedRoutes != 1 {
+		t.Fatalf("could not shrink configuration: %s", result.Error)
 	}
 }
 

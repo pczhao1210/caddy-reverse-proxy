@@ -220,9 +220,6 @@ func (s *Server) handleReviewedChange(w http.ResponseWriter, r *http.Request) {
 		}
 		s.setConfigurationImportDraft(nil)
 		s.reviewGeneration++
-		if !s.store.Pending() {
-			s.clearRoutingChangesPending()
-		}
 		s.audit("routing.discard", map[string]any{"revision": p.DesiredRevision, "import": draft != nil})
 		writeJSON(w, http.StatusOK, map[string]bool{"discarded": true, "pendingApply": s.store.Pending()})
 		return
@@ -251,7 +248,6 @@ func (s *Server) publishSnapshot(ctx context.Context, mode string, target routes
 			s.invalidateCertificateSampleLocked()
 			s.mu.Unlock()
 		}
-		s.clearRoutingChangesPending()
 		release()
 		return nil
 	})

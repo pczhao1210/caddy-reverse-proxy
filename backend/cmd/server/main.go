@@ -64,20 +64,14 @@ func main() {
 	}
 	defer manager.Stop()
 
-	var dockerDiscoverer *docker.Discoverer
+	var discoverer reconcile.Discoverer
 	if cfg.Docker.Enabled {
-		dockerDiscoverer = docker.NewDiscoverer(cfg.Docker, logger.With("component", "docker"))
-	}
-	var reconcileDiscoverer reconcile.Discoverer
-	var apiDiscoverer api.Discoverer
-	if dockerDiscoverer != nil {
-		reconcileDiscoverer = dockerDiscoverer
-		apiDiscoverer = dockerDiscoverer
+		discoverer = docker.NewDiscoverer(cfg.Docker)
 	}
 
 	var azureManager reconcile.AzureManager
 	if cfg.Azure.Enabled {
-		manager, err := gatewayazure.NewManager(cfg, logger.With("component", "azure"))
+		manager, err := gatewayazure.NewManager(cfg)
 		if err != nil {
 			logger.Warn("azure manager did not start; Azure reconciliation will be disabled", "error", err)
 		} else {
@@ -100,7 +94,7 @@ func main() {
 	reconciler := reconcile.New(reconcile.Options{
 		Config:        cfg,
 		Store:         store,
-		Discoverer:    reconcileDiscoverer,
+		Discoverer:    discoverer,
 		AzureManager:  azureManager,
 		HealthChecker: healthChecker,
 		AuditLogger:   auditLogger,
@@ -113,7 +107,7 @@ func main() {
 	apiServer := api.NewServer(api.Options{
 		Config:                 cfg,
 		Store:                  store,
-		Discoverer:             apiDiscoverer,
+		Discoverer:             discoverer,
 		Reconciler:             reconciler,
 		Runtime:                manager,
 		AuditLog:               auditLogger,

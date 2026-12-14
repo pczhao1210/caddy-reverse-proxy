@@ -98,6 +98,16 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
         -caddy-graph /out/caddy-packages.json -platform-graph /out/platform-packages.json \
         -patches /opt/caddy-patches -sources /opt/caddy-deps/modules.json -out /out/security
 
+ARG BUILDOS
+ARG BUILDARCH
+RUN --mount=type=bind,from=builder,source=/src,target=/src \
+    --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    if [ "$BUILDOS/$BUILDARCH" = "$TARGETOS/$TARGETARCH" ]; then \
+        cd /src && CADDY_TEST_BIN=/usr/bin/caddy go test -count=1 ./internal/caddy -run '^TestRuntime'; \
+    else \
+        echo "Cross-build: real Caddy tests require a native $TARGETOS/$TARGETARCH builder"; \
+    fi
+
 FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 RUN apk upgrade --no-cache && apk add --no-cache ca-certificates tzdata
 COPY --from=caddy-builder /usr/bin/caddy /usr/bin/caddy

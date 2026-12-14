@@ -15,10 +15,6 @@ type Renderer interface {
 	Render([]model.RouteConfig) ([]byte, error)
 }
 
-type CertificateUpdater interface {
-	UpdateCertificate(model.CertificateConfig)
-}
-
 type ConfigUpdater interface {
 	UpdateConfig(model.AppConfig)
 }
@@ -104,10 +100,6 @@ func (r *Reconciler) Run(ctx context.Context) {
 	}
 }
 
-func (r *Reconciler) RoutingChangesPending() bool {
-	return r.store.Pending()
-}
-
 func (r *Reconciler) WithRuntimeConfig(ctx context.Context, inspect func([]byte) error) error {
 	r.syncMu.Lock()
 	defer r.syncMu.Unlock()
@@ -178,7 +170,7 @@ func (r *Reconciler) sync(ctx context.Context, preservePendingRoutes bool, candi
 		}
 	}
 	if candidate != nil {
-		r.UpdateConfig(*candidate)
+		r.updateConfig(*candidate)
 	}
 	cfg := r.configSnapshot()
 	var snapshot routes.Snapshot
@@ -194,7 +186,7 @@ func (r *Reconciler) sync(ctx context.Context, preservePendingRoutes bool, candi
 	result := model.ReconcileResult{StartedAt: started, Profile: string(cfg.Profile), ExplicitRoutes: len(explicitRoutes)}
 	restoreRuntime := func() {
 		if candidate != nil {
-			r.UpdateConfig(previousConfig)
+			r.updateConfig(previousConfig)
 		}
 		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
@@ -229,7 +221,7 @@ func (r *Reconciler) sync(ctx context.Context, preservePendingRoutes bool, candi
 	rendered, err := r.renderer.Render(allRoutes)
 	if err != nil {
 		if candidate != nil {
-			r.UpdateConfig(previousConfig)
+			r.updateConfig(previousConfig)
 		}
 		result.Error = err.Error()
 		return r.finish(result, generation)
@@ -337,16 +329,7 @@ func (r *Reconciler) DiscoveredSnapshot() []model.RouteConfig {
 	return append([]model.RouteConfig(nil), r.lastDiscovered...)
 }
 
-func (r *Reconciler) UpdateCertificate(cert model.CertificateConfig) {
-	r.mu.Lock()
-	r.cfg.Gateway.Certificate = cert
-	r.mu.Unlock()
-	if updater, ok := r.renderer.(CertificateUpdater); ok {
-		updater.UpdateCertificate(cert)
-	}
-}
-
-func (r *Reconciler) UpdateConfig(cfg model.AppConfig) {
+func (r *Reconciler) updateConfig(cfg model.AppConfig) {
 	r.mu.Lock()
 	r.cfg = cfg
 	r.mu.Unlock()

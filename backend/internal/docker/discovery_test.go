@@ -40,7 +40,7 @@ func TestDiscoverUsesHTTPEndpointAndHealthPathLabel(t *testing.T) {
 	}))
 	defer server.Close()
 
-	discoverer := NewDiscoverer(model.DockerConfig{Enabled: true, Endpoint: server.URL}, nil)
+	discoverer := NewDiscoverer(model.DockerConfig{Enabled: true, Endpoint: server.URL})
 	containers, routes, err := discoverer.Discover(context.Background())
 	if err != nil {
 		t.Fatalf("Discover() error = %v", err)
@@ -82,12 +82,12 @@ func TestLabelRoutesRequireReachableSharedNetwork(t *testing.T) {
 	}
 	service := toService(payload)
 	for _, networks := range [][]string{nil, {"other"}, {"host"}, {"none"}} {
-		if _, ok := routeFromLabels(service, networks); ok {
+		if _, problem := routeFromLabelsWithReason(service, networks); problem == "" {
 			t.Fatalf("unreachable route generated for %v", networks)
 		}
 	}
-	route, ok := routeFromLabels(service, []string{"z-shared"})
-	if !ok || route.Upstreams[0].URL != "http://10.2.0.4:8080" {
+	route, problem := routeFromLabelsWithReason(service, []string{"z-shared"})
+	if problem != "" || route.Upstreams[0].URL != "http://10.2.0.4:8080" {
 		t.Fatalf("route selected private network: %#v", route)
 	}
 	if address := SharedNetworkAddress(service, []string{"z-shared", "a-private"}); address != "10.1.0.4" {
@@ -133,7 +133,7 @@ func TestUnknownGatewaySkipsAutomaticRoutesWithDiagnostic(t *testing.T) {
 		fmt.Fprint(writer, `[{"Id":"unrelated-container","Names":["/web"],"Labels":{"caddy.enable":"true","caddy.host":"web.localhost","caddy.port":"8080"}}]`)
 	}))
 	defer server.Close()
-	discoverer := NewDiscoverer(model.DockerConfig{Enabled: true, Endpoint: server.URL}, nil)
+	discoverer := NewDiscoverer(model.DockerConfig{Enabled: true, Endpoint: server.URL})
 	containers, routes, err := discoverer.Discover(context.Background())
 	if !errors.Is(err, ErrGatewayUnavailable) || len(routes) != 0 || len(containers) != 1 || containers[0].RouteWarning == "" {
 		t.Fatalf("containers=%v routes=%v err=%v", containers, routes, err)

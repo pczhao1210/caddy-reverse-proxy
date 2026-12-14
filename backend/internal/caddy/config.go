@@ -15,6 +15,7 @@ import (
 
 	"github.com/aidockerfarm/gateway/internal/hostname"
 	"github.com/aidockerfarm/gateway/internal/model"
+	"github.com/aidockerfarm/gateway/internal/requestpolicy"
 )
 
 type Renderer struct {
@@ -24,12 +25,6 @@ type Renderer struct {
 
 func NewRenderer(cfg model.AppConfig) *Renderer {
 	return &Renderer{cfg: cfg}
-}
-
-func (r *Renderer) UpdateCertificate(cert model.CertificateConfig) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.cfg.Gateway.Certificate = cert
 }
 
 func (r *Renderer) UpdateConfig(cfg model.AppConfig) {
@@ -252,29 +247,6 @@ func listenerAddressesOverlap(left, right string) bool {
 		return left == right
 	}
 	return leftPort == rightPort && (leftHost == rightHost || leftHost == "" || rightHost == "" || leftHost == "0.0.0.0" || rightHost == "0.0.0.0" || leftHost == "::" || rightHost == "::")
-}
-
-func certificateSubjectSet(subjects []string) map[string]bool {
-	set := make(map[string]bool, len(subjects))
-	for _, subject := range subjects {
-		if name := hostname.Normalize(subject); name != "" {
-			set[name] = true
-		}
-	}
-	return set
-}
-
-// CertificateSubjects is local automation intent, not the certificate inventory.
-func CertificateSubjects(cfg model.AppConfig, business []model.RouteConfig) []string {
-	explicit := certificateSubjectSet(cfg.Gateway.Certificate.Subjects)
-	subjects := maps.Clone(explicit)
-	for _, route := range cfg.Control.CloudRoutes(business) {
-		if route.Enabled && (route.ListenerProtocol == "https" || route.ListenerProtocol == "" && route.HTTPS) &&
-			!explicit[hostname.WildcardFor(route.Host)] {
-			subjects[hostname.Normalize(route.Host)] = true
-		}
-	}
-	return slices.Sorted(maps.Keys(subjects))
 }
 
 func renderRoute(route model.RouteConfig, auth model.AuthConfig, security model.SecurityConfig, internalSourceRanges []string) ([]map[string]any, error) {
@@ -620,30 +592,14 @@ func authTokens(auth model.AuthConfig) []string {
 // secrets must be restricted to literal-safe characters before rendering.
 func validateHeaderMatcherSecrets(auth model.AuthConfig) error {
 	for _, token := range authTokens(auth) {
-		if !literalHeaderMatcherValue(token) {
+		if !requestpolicy.LiteralHeaderValue(token) {
 			return fmt.Errorf("admin token contains characters that are unsafe for gateway header matching")
 		}
 	}
-	if auth.ProtectedRoutes.AdditionalHeaderValue != "" && !literalHeaderMatcherValue(auth.ProtectedRoutes.AdditionalHeaderValue) {
+	if auth.ProtectedRoutes.AdditionalHeaderValue != "" && !requestpolicy.LiteralHeaderValue(auth.ProtectedRoutes.AdditionalHeaderValue) {
 		return fmt.Errorf("protected route custom header value contains characters that are unsafe for gateway header matching")
 	}
 	return nil
-}
-
-func literalHeaderMatcherValue(value string) bool {
-	if value == "" {
-		return false
-	}
-	for index := 0; index < len(value); index++ {
-		character := value[index]
-		switch {
-		case character >= 'A' && character <= 'Z', character >= 'a' && character <= 'z', character >= '0' && character <= '9':
-		case character == '.', character == '_', character == '~', character == '-':
-		default:
-			return false
-		}
-	}
-	return true
 }
 
 func redactedLogFields(auth model.AuthConfig) map[string]any {
@@ -654,89 +610,6 @@ func redactedLogFields(auth model.AuthConfig) map[string]any {
 		fields["request>headers>"+http.CanonicalHeaderKey(name)] = map[string]any{"filter": "delete"}
 	}
 	return fields
-}
-
-func tlsAutomation(cfg model.CertificateConfig) map[string]any {
-	issuer := strings.ToLower(strings.TrimSpace(cfg.Issuer))
-	if issuer == "" || issuer == "default" {
-		return nil
-	}
-	policies := make([]any, 0, 2)
-	if cfg.DNSChallenge.Provider != "" && len(cfg.Subjects) > 0 {
-		dnsPolicy := map[string]any{
-			"subjects": cfg.Subjects,
-			"issuers":  []any{certificateIssuer(cfg, true)},
-		}
-		fallbackPolicy := map[string]any{"issuers": []any{certificateIssuer(cfg, false)}}
-		applyRenewalWindow(dnsPolicy, cfg.RenewalWindowRatio)
-		applyRenewalWindow(fallbackPolicy, cfg.RenewalWindowRatio)
-		policies = append(policies, dnsPolicy, fallbackPolicy)
-	} else {
-		policy := map[string]any{"issuers": []any{certificateIssuer(cfg, false)}}
-		applyRenewalWindow(policy, cfg.RenewalWindowRatio)
-		policies = append(policies, policy)
-	}
-	output := map[string]any{"automation": map[string]any{"policies": policies}}
-	if len(cfg.Subjects) > 0 {
-		output["certificates"] = map[string]any{"automate": cfg.Subjects}
-	}
-	return output
-}
-
-func applyRenewalWindow(policy map[string]any, ratio float64) {
-	if ratio > 0 && ratio < 1 {
-		policy["renewal_window_ratio"] = ratio
-	}
-}
-
-func certificateIssuer(cfg model.CertificateConfig, dnsChallenge bool) map[string]any {
-	issuer := strings.ToLower(strings.TrimSpace(cfg.Issuer))
-	var output map[string]any
-	switch issuer {
-	case "zerossl":
-		output = map[string]any{"module": "zerossl"}
-		if cfg.Email != "" {
-			output["email"] = cfg.Email
-		}
-	case "custom":
-		output = map[string]any{"module": "acme"}
-		if cfg.CADirectory != "" {
-			output["ca"] = cfg.CADirectory
-		}
-		if cfg.Email != "" {
-			output["email"] = cfg.Email
-		}
-	default:
-		output = map[string]any{"module": "acme"}
-		if cfg.Staging {
-			output["ca"] = "https://acme-staging-v02.api.letsencrypt.org/directory"
-		} else {
-			output["ca"] = "https://acme-v02.api.letsencrypt.org/directory"
-		}
-		if cfg.Email != "" {
-			output["email"] = cfg.Email
-		}
-	}
-	if dnsChallenge {
-		output["challenges"] = map[string]any{
-			"dns": map[string]any{"provider": azureDNSProvider(cfg.DNSChallenge.Azure)},
-		}
-	}
-	return output
-}
-
-func azureDNSProvider(cfg model.AzureDNSChallengeConfig) map[string]any {
-	provider := map[string]any{
-		"name":                "azure",
-		"subscription_id":     cfg.SubscriptionID,
-		"resource_group_name": cfg.ResourceGroup,
-	}
-	if cfg.Authentication == "appregistration" {
-		provider["tenant_id"] = cfg.TenantID
-		provider["client_id"] = cfg.ClientID
-		provider["client_secret"] = cfg.ClientSecret
-	}
-	return provider
 }
 
 func cloneMatch(input map[string]any) map[string]any {

@@ -91,8 +91,8 @@ func TestApplyConfirmsOnlyLoadedRevision(t *testing.T) {
 	})
 	controller := New(Options{Store: store, Renderer: renderer, Loader: loader})
 	result := controller.Sync(context.Background())
-	if result.Error != "" || !controller.RoutingChangesPending() || len(store.AppliedSnapshot().Routes) != 0 || len(store.List()) != 1 {
-		t.Fatalf("apply lost newer draft: result=%+v pending=%t", result, controller.RoutingChangesPending())
+	if result.Error != "" || !store.Pending() || len(store.AppliedSnapshot().Routes) != 0 || len(store.List()) != 1 {
+		t.Fatalf("apply lost newer draft: result=%+v pending=%t", result, store.Pending())
 	}
 }
 
@@ -119,7 +119,7 @@ func TestBackgroundSyncAfterRestartUsesAppliedSnapshot(t *testing.T) {
 	if result := controller.SyncWithoutPendingRoutingChanges(context.Background()); result.Error != "" {
 		t.Fatal(result.Error)
 	}
-	if len(renderer.routes) != 1 || renderer.routes[0].Host != "live.example.com" || !controller.RoutingChangesPending() {
+	if len(renderer.routes) != 1 || renderer.routes[0].Host != "live.example.com" || !restarted.Pending() {
 		t.Fatalf("background applied draft: %#v", renderer.routes)
 	}
 }

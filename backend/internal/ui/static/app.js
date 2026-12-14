@@ -2245,6 +2245,7 @@ document.addEventListener('alpine:init', () => {
     },
 
     normalizeCertificateIssuerForm() {
+      if (this.certificateForm.issuer !== 'custom') this.certificateForm.caDirectory = '';
       if (this.certificateForm.issuer !== 'letsencrypt') this.certificateForm.staging = false;
       if (this.certificateForm.issuer === 'zerossl') this.certificateForm.dnsProvider = '';
     },

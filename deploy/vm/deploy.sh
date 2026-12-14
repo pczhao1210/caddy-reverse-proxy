@@ -724,7 +724,7 @@ choose_subnet() {
   local index name resource_id selected_index
   local subnet_records subnet_labels=() subnet_names=() subnet_ids=()
 
-  [[ "$VNET_ACTION" == "existing" ]] || return
+  [[ "$VNET_ACTION" == "existing" ]] || return 0
   local subnet_output
   subnet_output=$(az network vnet subnet list \
     --resource-group "$VNET_RESOURCE_GROUP" \
@@ -808,7 +808,7 @@ resolve_image_requirements() {
   image_metadata=$(az vm image show \
     --location "$LOCATION" \
     --urn "$UBUNTU_IMAGE" \
-    --query '[architecture,hyperVGeneration]' \
+    --query '[[architecture,hyperVGeneration]]' \
     -o tsv) || fail "Azure could not resolve VM image $UBUNTU_IMAGE in $LOCATION."
   IFS=$'\t' read -r IMAGE_ARCHITECTURE IMAGE_HYPERV_GENERATION <<<"$image_metadata"
   [[ -n "$IMAGE_ARCHITECTURE" && -n "$IMAGE_HYPERV_GENERATION" ]] || \

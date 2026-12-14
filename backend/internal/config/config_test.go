@@ -78,6 +78,16 @@ func TestNormalizeCertificateConfigDefaultsToLetsEncrypt(t *testing.T) {
 	}
 }
 
+func TestNormalizeCertificateConfigKeepsOnlySelectedIssuerOptions(t *testing.T) {
+	const directory = "https://custom.example.test/acme"
+	for _, issuer := range []string{"custom", "default", "letsencrypt", "zerossl"} {
+		cert := NormalizeCertificateConfig(model.CertificateConfig{Issuer: issuer, CADirectory: directory, Staging: true})
+		if (cert.CADirectory == directory) != (issuer == "custom") || cert.Staging != (cert.Issuer == "letsencrypt") {
+			t.Fatalf("incorrect CA directory or staging after selecting %s", issuer)
+		}
+	}
+}
+
 func TestDefaultsUseLetsEncryptCertificateIssuer(t *testing.T) {
 	cfg := defaults()
 	if cfg.Gateway.Certificate.Issuer != "letsencrypt" {

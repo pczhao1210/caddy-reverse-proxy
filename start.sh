@@ -290,7 +290,7 @@ remove_image() {
 }
 
 remove_data_dir() {
-  [ -e "$DATA_DIR" ] || return
+  [ -e "$DATA_DIR" ] || return 0
   if rm -rf -- "$DATA_DIR" 2>/dev/null; then
     return
   fi

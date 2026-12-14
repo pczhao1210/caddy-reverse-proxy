@@ -224,6 +224,12 @@ func NormalizeCertificateConfig(cert model.CertificateConfig) model.CertificateC
 	if cert.Issuer == "" || cert.Issuer == "default" {
 		cert.Issuer = "letsencrypt"
 	}
+	if cert.Issuer != "custom" {
+		cert.CADirectory = ""
+	}
+	if cert.Issuer != "letsencrypt" {
+		cert.Staging = false
+	}
 	if cert.DNSChallenge.Provider == "azure" && cert.DNSChallenge.Azure.Authentication == "" {
 		cert.DNSChallenge.Azure.Authentication = "managedidentity"
 	}

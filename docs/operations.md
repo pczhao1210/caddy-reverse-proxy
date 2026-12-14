@@ -440,7 +440,7 @@ A positive route body limit replaces the global value. Omitted or `0` inherits i
 | `GATEWAY_CERTIFICATE_ISSUER` | `letsencrypt` | Certificate issuer policy: `letsencrypt`, `zerossl`, or `custom`. The legacy `default` alias still maps to `letsencrypt`. |
 | `GATEWAY_CERTIFICATE_EMAIL` | empty | ACME contact email. Recommended for production. |
 | `GATEWAY_CERTIFICATE_STAGING` | `false` | Uses Let's Encrypt staging when issuer is `letsencrypt`. |
-| `GATEWAY_CERTIFICATE_CA_DIRECTORY` | empty | Custom ACME CA directory URL. Required when issuer is `custom`. |
+| `GATEWAY_CERTIFICATE_CA_DIRECTORY` | empty | Custom ACME CA directory URL. Required and used only for `custom`; switching to another issuer clears the value. Set the issuer explicitly to `custom` if you rely on this override. |
 | `GATEWAY_CERTIFICATE_SUBJECTS` | empty | Comma-separated names to request explicitly, including `*.example.com`. |
 | `GATEWAY_CERTIFICATE_RENEWAL_WINDOW_RATIO` | `0.3333333333333333` | Fraction of certificate lifetime remaining when the renewal window starts. Must be greater than `0` and less than `1`; `0.5` starts renewal earlier than the default. |
 | `GATEWAY_CERTIFICATE_DNS_PROVIDER` | empty | DNS challenge provider. Currently `azure` is supported. |

@@ -690,8 +690,6 @@ func certificateIssuer(cfg model.CertificateConfig, dnsChallenge bool) map[strin
 		output = map[string]any{"module": "acme"}
 		if cfg.Staging {
 			output["ca"] = "https://acme-staging-v02.api.letsencrypt.org/directory"
-		} else if cfg.CADirectory != "" {
-			output["ca"] = cfg.CADirectory
 		} else {
 			output["ca"] = "https://acme-v02.api.letsencrypt.org/directory"
 		}

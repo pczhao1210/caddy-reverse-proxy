@@ -791,6 +791,17 @@ func TestRenderRejectsUnauthenticatedManagementHost(t *testing.T) {
 	}
 }
 
+func TestSwitchingIssuerStopsUsingCustomDirectory(t *testing.T) {
+	cert := model.CertificateConfig{Issuer: "custom", CADirectory: "https://custom.example.test/acme"}
+	if certificateIssuer(cert, false)["ca"] != cert.CADirectory {
+		t.Fatal("custom directory not used")
+	}
+	cert.Issuer = "letsencrypt"
+	if certificateIssuer(cert, false)["ca"] != "https://acme-v02.api.letsencrypt.org/directory" {
+		t.Fatal("previous CA overrode the selected issuer")
+	}
+}
+
 func TestRenderCertificatePolicyLetsEncryptStaging(t *testing.T) {
 	renderer := NewRenderer(model.AppConfig{
 		Gateway: model.GatewayConfig{

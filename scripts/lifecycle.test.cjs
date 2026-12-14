@@ -43,6 +43,34 @@ test('launcher removes only the inspected ID of a managed container', () => {
   assert.doesNotMatch(foreign.stderr, /rm -f/);
 });
 
+test('restore without a data directory still handles the selected image', () => {
+  const result = launcher('restore', '');
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /image rm /);
+});
+
+test('VM metadata uses one TSV row and new VNet skips the existing subnet picker successfully', () => {
+  const result = deployment(`
+    LOCATION=fixture
+    az() {
+      case "$*" in
+        *'--query [[architecture,hyperVGeneration]]'*) printf 'x64\\tV2\\n' ;;
+        *'--query [architecture,hyperVGeneration]'*) printf 'x64\\nV2\\n' ;;
+        *) return 90 ;;
+      esac
+    }
+    resolve_image_requirements
+    VNET_ACTION=create SUBNET_ACTION=create-with-vnet
+    choose_subnet
+    echo "$IMAGE_ARCHITECTURE $IMAGE_HYPERV_GENERATION $SUBNET_ACTION"
+  `);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), 'x64 V2 create-with-vnet');
+  const incomplete = deployment('LOCATION=fixture; az() { echo x64; }; resolve_image_requirements');
+  assert.notEqual(incomplete.status, 0);
+  assert.match(incomplete.stderr, /incomplete architecture metadata/);
+});
+
 test('Azure preflight distinguishes an empty inventory from conflicts and read failures', () => {
   for (const [response, success] of [['return 0', true], ['echo Edge', false], ['return 1', false]]) {
     const result = deployment(`az() { ${response}; }\nrequire_absent edge network nic list --resource-group rg`);

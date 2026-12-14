@@ -93,6 +93,22 @@ test('historical certificates do not show a renewal warning in the summary', () 
   assert.equal(app.filteredCertificates().length, 1);
 });
 
+test('switching from a custom CA to Let’s Encrypt clears the hidden directory before saving', async () => {
+  const { app } = createApp();
+  app.setCertificateForm({ issuer: 'custom', caDirectory: 'https://custom.example.test/acme' });
+  app.certificateForm.issuer = 'letsencrypt';
+  app.normalizeCertificateIssuerForm();
+  let submitted;
+  app.api = async (_, options) => {
+    submitted = JSON.parse(options.body);
+    return { certificate: submitted, reconcile: { caddyLoaded: true } };
+  };
+  app.refreshAll = async () => {};
+  await app.saveCertificate();
+  assert.equal(submitted.issuer, 'letsencrypt');
+  assert.equal(submitted.caDirectory, '');
+});
+
 test('archive requires known runtime, unchanged form, and explicit confirmation', async () => {
   const { app } = createApp();
   app.configurationImportPending = () => false;

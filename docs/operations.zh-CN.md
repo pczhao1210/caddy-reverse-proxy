@@ -440,7 +440,7 @@ Console 管理的设置会原子保存到 `/data/platform/settings.json`，POSIX
 | `GATEWAY_CERTIFICATE_ISSUER` | `letsencrypt` | 证书签发器策略：`letsencrypt`、`zerossl` 或 `custom`。历史兼容值 `default` 仍会映射到 `letsencrypt`。 |
 | `GATEWAY_CERTIFICATE_EMAIL` | empty | ACME 联系邮箱。生产环境建议配置。 |
 | `GATEWAY_CERTIFICATE_STAGING` | `false` | issuer 为 `letsencrypt` 时使用 Let's Encrypt staging。 |
-| `GATEWAY_CERTIFICATE_CA_DIRECTORY` | empty | 自定义 ACME CA directory URL。issuer 为 `custom` 时必填。 |
+| `GATEWAY_CERTIFICATE_CA_DIRECTORY` | empty | 自定义 ACME CA directory URL。仅 `custom` 需要并使用此值，切换到其他签发机构会清空。依赖该覆盖地址时须显式选择 `custom`。 |
 | `GATEWAY_CERTIFICATE_SUBJECTS` | empty | 显式申请的逗号分隔域名，包括 `*.example.com`。 |
 | `GATEWAY_CERTIFICATE_RENEWAL_WINDOW_RATIO` | `0.3333333333333333` | 剩余多少比例的证书有效期时进入续期窗口。必须大于 `0` 且小于 `1`；`0.5` 会早于默认值开始续期。 |
 | `GATEWAY_CERTIFICATE_DNS_PROVIDER` | empty | DNS challenge 提供商，当前支持 `azure`。 |

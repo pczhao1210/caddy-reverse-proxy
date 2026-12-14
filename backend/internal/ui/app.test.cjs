@@ -289,6 +289,15 @@ test('index.html runs init once and shows containers alongside discovery warning
   assert.doesNotMatch(html, /x-show="!discoveryWarning"/);
 });
 
+test('a running discoverer still warns about stale Docker inventory', () => {
+  const { app } = createApp();
+  app.status = { docker: { enabled: true, active: true }, lastReconcile: { discoveryWarning: 'Docker discovery failed; using the last successful sample' } };
+  app.locale = 'zh-CN';
+  assert.match(app.dashboardActions().find(item => item.view === 'discovery').text, /上次成功采样/);
+  app.status.lastReconcile = {};
+  assert.ok(!app.dashboardActions().some(item => item.view === 'discovery'));
+});
+
 test('a legacy stored credential is removed; login is memory-only even when retrying a 503', async () => {
   const storage = new Map([['gatewayToken', 'legacy-value'], ['gatewayLocale', 'zh-CN']]);
   const calls = [];

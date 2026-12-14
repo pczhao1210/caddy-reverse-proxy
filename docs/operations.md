@@ -488,6 +488,8 @@ Automatic routes select only addresses on a shared gateway/workload network, in 
 
 ## Docker Discovery Variables
 
+If discovery fails or the gateway cannot be identified, explicit routing continues with the last successful Docker sample, if any. The dashboard reports degraded discovery. Azure reconciliation (including DNS and NSG cleanup) waits for a fresh successful inventory, which may legitimately be empty.
+
 | Variable | Default | Meaning |
 |---|---|---|
 | `GATEWAY_DOCKER_ENABLED` | `true` | Enables local Docker discovery. The standalone Azure VM script explicitly sets it to `false`; explicit routes remain available. |

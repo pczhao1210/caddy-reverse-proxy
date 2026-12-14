@@ -350,7 +350,10 @@ func (s *Server) handleContainers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	containers, routeHints, err := s.discoverer.Discover(r.Context())
-	if err != nil {
+	warning := ""
+	if errors.Is(err, docker.ErrGatewayUnavailable) {
+		warning = err.Error()
+	} else if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
@@ -364,7 +367,7 @@ func (s *Server) handleContainers(w http.ResponseWriter, r *http.Request) {
 	}
 	// Per-container problems stay on each container's routeWarning; the top-level
 	// warning is reserved for discovery-wide problems.
-	writeJSON(w, http.StatusOK, map[string]any{"containers": containers, "routeHints": routeHints, "gatewayNetworks": gatewayNetworks, "status": s.dockerStatus(), "warning": ""})
+	writeJSON(w, http.StatusOK, map[string]any{"containers": containers, "routeHints": routeHints, "gatewayNetworks": gatewayNetworks, "status": s.dockerStatus(), "warning": warning})
 }
 
 func (s *Server) handleBindContainer(w http.ResponseWriter, r *http.Request) {
@@ -386,7 +389,7 @@ func (s *Server) handleBindContainer(w http.ResponseWriter, r *http.Request) {
 	}
 
 	containers, _, err := s.discoverer.Discover(r.Context())
-	if err != nil {
+	if err != nil && !errors.Is(err, docker.ErrGatewayUnavailable) {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}

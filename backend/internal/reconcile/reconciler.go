@@ -69,6 +69,7 @@ type Reconciler struct {
 	syncMu         sync.Mutex
 	azureMu        sync.Mutex
 	lastDiscovered []model.RouteConfig
+	discoveryKnown bool
 	mu             sync.RWMutex
 	generation     uint64
 	cancelChecks   context.CancelFunc
@@ -210,8 +211,12 @@ func (r *Reconciler) sync(ctx context.Context, preservePendingRoutes bool, candi
 	if r.discoverer != nil {
 		_, discoveredRoutes, err := r.discoverer.Discover(ctx)
 		if err != nil {
-			discoveredRoutes = append([]model.RouteConfig{}, r.lastDiscovered...)
-			r.logger.Warn("docker discovery failed; keeping last successful routes", "error", err, "routes", len(discoveredRoutes))
+			discoveredRoutes = r.lastDiscovered
+			result.DiscoveryWarning = "Docker discovery failed before the first successful sample"
+			if r.discoveryKnown {
+				result.DiscoveryWarning = "Docker discovery failed; using the last successful sample"
+			}
+			r.logger.Warn(result.DiscoveryWarning, "error", err, "routes", len(discoveredRoutes))
 		}
 		discovered = discoveredRoutes
 		result.DiscoveredRoutes = len(discoveredRoutes)
@@ -255,7 +260,10 @@ func (r *Reconciler) sync(ctx context.Context, preservePendingRoutes bool, candi
 	}
 	result.Committed = true
 	r.mu.Lock()
-	r.lastDiscovered = append([]model.RouteConfig(nil), discovered...)
+	if r.discoverer != nil && result.DiscoveryWarning == "" {
+		r.lastDiscovered = append([]model.RouteConfig(nil), discovered...)
+		r.discoveryKnown = true
+	}
 	now := time.Now().UTC()
 	var lastHealth []model.RouteHealthStatus
 	if rev := r.confirmation.ConfirmedRevision; rev != nil && *rev == snapshot.Revision {
@@ -281,7 +289,11 @@ func (r *Reconciler) sync(ctx context.Context, preservePendingRoutes bool, candi
 		}
 		r.mu.Unlock()
 	}
-	if r.azureManager != nil {
+	if result.DiscoveryWarning != "" && (cfg.Azure.Enabled || r.azureManager != nil) {
+		// A missing or stale inventory cannot justify removing cloud resources.
+		result.Azure = model.AzureResult{Enabled: true, Error: "Azure reconciliation deferred until Docker discovery succeeds"}
+		result.Error = result.Azure.Error
+	} else if r.azureManager != nil {
 		r.azureMu.Lock()
 		if checksContext.Err() == nil {
 			result.Azure = r.azureRoutes(checksContext, cfg, allRoutes)

@@ -3,6 +3,7 @@ package docker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -15,6 +16,8 @@ import (
 	"github.com/aidockerfarm/gateway/internal/model"
 	"github.com/aidockerfarm/gateway/internal/routes"
 )
+
+var ErrGatewayUnavailable = errors.New("gateway container could not be identified")
 
 type Discoverer struct {
 	cfg     model.DockerConfig
@@ -113,6 +116,9 @@ func (d *Discoverer) Discover(ctx context.Context) ([]model.ContainerService, []
 		}
 	}
 	sort.Slice(services, func(left int, right int) bool { return services[left].Name < services[right].Name })
+	if !gatewayFound {
+		return services, nil, ErrGatewayUnavailable
+	}
 	return services, routeList, nil
 }
 

@@ -458,6 +458,10 @@ const messages = {
     'dashboard.reconcileIssue': 'The last reconcile did not fully apply the generated configuration.',
     'dashboard.noRoutes': 'No saved routes are configured. Add a route to publish a service.',
     'dashboard.dockerIssue': 'Docker discovery needs attention: {details}',
+    'dashboard.dockerMissing': 'Docker discovery failed before the first successful sample',
+    'dashboard.dockerStale': 'Docker discovery failed; using the last successful sample',
+    'dashboard.azureDeferred': 'Azure reconciliation deferred until Docker discovery succeeds',
+    'dashboard.gatewayMissing': 'Gateway container could not be identified',
     'dashboard.azureIssue': 'Azure integration is enabled but incomplete: {details}',
     'routes.pendingApply': 'Saved edits are drafts. Live health below describes the applied routes.',
     'routes.live': 'Live health',
@@ -999,6 +1003,10 @@ const messages = {
     'dashboard.reconcileIssue': '最近一次协调未能完整应用生成的配置。',
     'dashboard.noRoutes': '当前没有已保存路由。添加路由后即可发布服务。',
     'dashboard.dockerIssue': 'Docker 发现需要处理：{details}',
+    'dashboard.dockerMissing': 'Docker 发现失败，尚无成功采样',
+    'dashboard.dockerStale': 'Docker 发现失败，沿用上次成功采样',
+    'dashboard.azureDeferred': 'Azure 同步已暂停，等待 Docker 发现成功',
+    'dashboard.gatewayMissing': '无法识别网关容器',
     'dashboard.azureIssue': 'Azure 集成已启用但配置不完整：{details}',
     'routes.pendingApply': '已保存的编辑为草稿。下方线上健康状态来自已生效的路由。',
     'routes.live': '线上健康',
@@ -1132,6 +1140,10 @@ const messages = {
 };
 
 const backendMessageKeys = new Map([
+  ['Docker discovery failed before the first successful sample', 'dashboard.dockerMissing'],
+  ['Docker discovery failed; using the last successful sample', 'dashboard.dockerStale'],
+  ['Azure reconciliation deferred until Docker discovery succeeds', 'dashboard.azureDeferred'],
+  ['gateway container could not be identified', 'dashboard.gatewayMissing'],
   ['Azure managers are disabled', 'msg.azureDisabled'],
   ['Enable Azure integration', 'msg.enableAzure'],
   ['Assign managed identity roles', 'msg.assignManagedIdentityRoles'],
@@ -2670,9 +2682,9 @@ document.addEventListener('alpine:init', () => {
         actions.push({ text: this.t('dashboard.noRoutes'), label: this.t('actions.addRoute'), view: 'routes' });
       }
       const docker = this.status.docker || {};
-      if (docker.enabled && !docker.active) {
+      if (docker.enabled && (!docker.active || reconcile.discoveryWarning)) {
         actions.push({
-          text: this.format('dashboard.dockerIssue', { details: this.translateBackendText(docker.reason || this.t('status.unavailable')) }),
+          text: this.format('dashboard.dockerIssue', { details: this.translateBackendText(reconcile.discoveryWarning || docker.reason || this.t('status.unavailable')) }),
           label: this.t('actions.reviewDiscovery'),
           view: 'discovery',
           tone: 'warn'

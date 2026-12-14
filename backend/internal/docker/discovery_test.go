@@ -3,6 +3,7 @@ package docker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -134,7 +135,7 @@ func TestUnknownGatewaySkipsAutomaticRoutesWithDiagnostic(t *testing.T) {
 	defer server.Close()
 	discoverer := NewDiscoverer(model.DockerConfig{Enabled: true, Endpoint: server.URL}, nil)
 	containers, routes, err := discoverer.Discover(context.Background())
-	if err != nil || len(routes) != 0 || len(containers) != 1 || containers[0].RouteWarning == "" {
+	if !errors.Is(err, ErrGatewayUnavailable) || len(routes) != 0 || len(containers) != 1 || containers[0].RouteWarning == "" {
 		t.Fatalf("containers=%v routes=%v err=%v", containers, routes, err)
 	}
 }

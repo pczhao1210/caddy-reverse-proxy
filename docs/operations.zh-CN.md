@@ -488,6 +488,8 @@ Caddy 会在托管证书到期前自动续期。续期要求网关和 Caddy 运�
 
 ## Docker 发现变量
 
+发现失败或无法识别网关时，显式路由继续生效，并沿用上次成功的 Docker 采样（如有）。仪表盘会报告发现异常。Azure 同步（含 DNS 和 NSG 清理）暂停，直到重新获得有效的容器列表；成功采样的自动路由可以为空。
+
 | Variable | Default | Meaning |
 |---|---|---|
 | `GATEWAY_DOCKER_ENABLED` | `true` | 启用本地 Docker 发现。独立 Azure VM 脚本会显式设为 `false`；显式路由不受影响。 |

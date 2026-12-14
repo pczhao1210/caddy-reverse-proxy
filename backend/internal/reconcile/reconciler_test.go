@@ -172,9 +172,11 @@ func TestConfigCommitReportsRollbackFailure(t *testing.T) {
 
 type testAzureManager struct {
 	routes []model.RouteConfig
+	calls  int
 }
 
 func (m *testAzureManager) Reconcile(_ context.Context, routes []model.RouteConfig) model.AzureResult {
+	m.calls++
 	m.routes = append([]model.RouteConfig{}, routes...)
 	return model.AzureResult{Enabled: true}
 }
@@ -421,6 +423,33 @@ func TestSyncKeepsLastSuccessfulDiscoveredRoutes(t *testing.T) {
 	if len(renderer.routes) != 1 || renderer.routes[0].ID != "discovered" {
 		t.Fatalf("rendered routes after discovery failure = %#v", renderer.routes)
 	}
+}
+
+func TestOnlyFreshDiscoveryCanReconcileAzure(t *testing.T) {
+	cloud := &testAzureManager{}
+	controller := New(Options{Store: routes.NewStore(""), Discoverer: failingDiscoverer{},
+		Renderer: testRenderer{}, Loader: testLoader{}, AzureManager: cloud})
+	sync := func() model.ReconcileResult { return controller.SyncWithoutPendingRoutingChanges(t.Context()) }
+	if r := sync(); !r.Committed || r.DiscoveryWarning == "" || r.Azure.Error == "" || cloud.calls != 0 {
+		t.Fatalf("cold discovery failure: %+v, cloud calls=%d", r, cloud.calls)
+	}
+	controller.discoverer = &intermittentDiscoverer{}
+	if r := sync(); r.Error != "" || r.DiscoveredRoutes != 1 || cloud.calls != 1 {
+		t.Fatalf("fresh discovery: %+v", r)
+	}
+	if r := sync(); !r.Committed || r.DiscoveredRoutes != 1 || r.Azure.Error == "" || cloud.calls != 1 {
+		t.Fatalf("cached discovery: %+v, cloud calls=%d", r, cloud.calls)
+	}
+	controller.discoverer = emptyDiscovery{}
+	if r := sync(); r.Error != "" || r.DiscoveryWarning != "" || cloud.calls != 2 || len(cloud.routes) != 0 {
+		t.Fatalf("authoritative empty discovery: %+v, cloud calls=%d", r, cloud.calls)
+	}
+}
+
+type emptyDiscovery struct{}
+
+func (emptyDiscovery) Discover(context.Context) ([]model.ContainerService, []model.RouteConfig, error) {
+	return nil, nil, nil
 }
 
 func TestSyncWithoutPendingRoutingChangesUsesLastAppliedRoutes(t *testing.T) {

@@ -193,9 +193,15 @@ validate_wait_timeout() {
 }
 
 stop_container() {
-  if docker container inspect "$CONTAINER_NAME" >/dev/null 2>&1; then
-    docker rm -f "$CONTAINER_NAME" >/dev/null
-  fi
+  containers=$(docker container ls -a --no-trunc --format '{{.Names}} {{.ID}} {{.Label "io.caddy-reverse-proxy.managed"}}') ||
+    fail "Cannot determine gateway container ownership."
+  while read -r name id managed; do
+    [ "$name" = "$CONTAINER_NAME" ] || continue
+    [ "$managed" = true ] && [ -n "$id" ] || fail "Refusing to remove unmanaged container: $CONTAINER_NAME"
+    docker rm -f "$id" >/dev/null
+  done <<EOF
+$containers
+EOF
 }
 
 validate_networks() {

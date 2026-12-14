@@ -41,7 +41,7 @@ TEMP_DIRS=()
 SCRIPT_PID=$BASHPID
 DEPLOYMENT_STARTED=false
 DEPLOYMENT_SUCCEEDED=false
-VM_CREATE_ATTEMPTED=false
+VM_CREATED=false
 MANAGED_NIC=false
 MANAGED_PUBLIC_IP=false
 MANAGED_NSG=false
@@ -58,61 +58,79 @@ cleanup() {
   done
 }
 
+resource_absent() {
+  local target=$1 names name
+  shift
+  names=$(az "$@" --query '[].name' -o tsv) || {
+    printf 'Cannot verify whether %s exists.\n' "$target" >&2
+    return 2
+  }
+  while IFS= read -r name; do
+    if [[ "${name,,}" == "${target,,}" ]]; then
+      return 1
+    fi
+  done <<<"$names"
+  return 0
+}
+
+require_absent() {
+  resource_absent "$@" || fail "Resource exists or its absence could not be confirmed: $1"
+}
+
+rollback_tagged() {
+  local name=$1 owner
+  local options=(--output none)
+  shift
+  owner=$(az "$@" show --resource-group "$RESOURCE_GROUP" --name "$name" --query tags.gatewayRun -o tsv) || return 1
+  if [[ -z "$owner" || "$owner" != "$DEPLOYMENT_RUN" ]]; then
+    printf 'Refusing to remove %s: deployment ownership changed or is unknown.\n' "$name" >&2
+    return 1
+  fi
+  if [[ "$1" == vm ]]; then
+    options+=(--yes)
+  fi
+  az "$@" delete --resource-group "$RESOURCE_GROUP" --name "$name" "${options[@]}" || return 1
+  resource_absent "$name" "$@" list --resource-group "$RESOURCE_GROUP"
+}
+
+rollback_subnet() {
+  # Subnets do not support tags. Never delete a changed or unverified subnet.
+  local current
+  local scope=(--resource-group "$VNET_RESOURCE_GROUP" --vnet-name "$VNET_NAME")
+  current=$(az network vnet subnet show "${scope[@]}" --name "$SUBNET_NAME" --query etag -o tsv) || return 1
+  [[ -n "$current" && "$current" == "$SUBNET_CREATED_ETAG" ]] || return 1
+  az network vnet subnet delete "${scope[@]}" --name "$SUBNET_NAME" || return 1
+  resource_absent "$SUBNET_NAME" network vnet subnet list "${scope[@]}"
+}
+
 rollback_resources() {
   local remaining=()
   set +e
-  printf '\nDeployment failed; removing resources created by this run...\n' >&2
+  printf '\nDeployment failed; checking resources created by run %s. Inspect any partially created resources manually.\n' "$DEPLOYMENT_RUN" >&2
 
-  if [[ "$VM_CREATE_ATTEMPTED" == true ]]; then
-    az vm delete --resource-group "$RESOURCE_GROUP" --name "$VM_NAME" --yes --output none >/dev/null 2>&1
-    az disk delete --resource-group "$RESOURCE_GROUP" --name "$OS_DISK_NAME" --yes --output none >/dev/null 2>&1
+  if [[ "$VM_CREATED" == true ]]; then
+    # VM deletion owns OS disk removal via --os-disk-delete-option Delete.
+    rollback_tagged "$VM_NAME" vm || remaining+=("VM $VM_NAME")
+    resource_absent "$OS_DISK_NAME" disk list --resource-group "$RESOURCE_GROUP" || remaining+=("disk $OS_DISK_NAME")
   fi
   if [[ "$MANAGED_NIC" == true ]]; then
-    az network nic delete --resource-group "$RESOURCE_GROUP" --name "$NIC_NAME" >/dev/null 2>&1
+    rollback_tagged "$NIC_NAME" network nic || remaining+=("NIC $NIC_NAME")
   fi
   if [[ "$MANAGED_PUBLIC_IP" == true ]]; then
-    az network public-ip delete --resource-group "$RESOURCE_GROUP" --name "$PUBLIC_IP_NAME" >/dev/null 2>&1
+    rollback_tagged "$PUBLIC_IP_NAME" network public-ip || remaining+=("public IP $PUBLIC_IP_NAME")
   fi
   if [[ "$MANAGED_NSG" == true ]]; then
-    az network nsg delete --resource-group "$RESOURCE_GROUP" --name "$NSG_NAME" >/dev/null 2>&1
+    rollback_tagged "$NSG_NAME" network nsg || remaining+=("NSG $NSG_NAME")
   fi
   if [[ "$CREATED_SUBNET" == true ]]; then
-    az network vnet subnet delete \
-      --resource-group "$VNET_RESOURCE_GROUP" \
-      --vnet-name "$VNET_NAME" \
-      --name "$SUBNET_NAME" >/dev/null 2>&1
+    rollback_subnet || remaining+=("subnet $VNET_NAME/$SUBNET_NAME")
   fi
   if [[ "$CREATED_VNET" == true ]]; then
-    az network vnet delete \
-      --resource-group "$RESOURCE_GROUP" \
-      --name "$VNET_NAME" >/dev/null 2>&1
-  fi
-
-  if [[ "$VM_CREATE_ATTEMPTED" == true ]]; then
-    az vm show --resource-group "$RESOURCE_GROUP" --name "$VM_NAME" >/dev/null 2>&1 && remaining+=("VM $VM_NAME")
-    az disk show --resource-group "$RESOURCE_GROUP" --name "$OS_DISK_NAME" >/dev/null 2>&1 && remaining+=("disk $OS_DISK_NAME")
-  fi
-  if [[ "$MANAGED_NIC" == true ]] && az network nic show --resource-group "$RESOURCE_GROUP" --name "$NIC_NAME" >/dev/null 2>&1; then
-    remaining+=("NIC $NIC_NAME")
-  fi
-  if [[ "$MANAGED_PUBLIC_IP" == true ]] && az network public-ip show --resource-group "$RESOURCE_GROUP" --name "$PUBLIC_IP_NAME" >/dev/null 2>&1; then
-    remaining+=("public IP $PUBLIC_IP_NAME")
-  fi
-  if [[ "$MANAGED_NSG" == true ]] && az network nsg show --resource-group "$RESOURCE_GROUP" --name "$NSG_NAME" >/dev/null 2>&1; then
-    remaining+=("NSG $NSG_NAME")
-  fi
-  if [[ "$CREATED_SUBNET" == true ]] && az network vnet subnet show \
-    --resource-group "$VNET_RESOURCE_GROUP" \
-    --vnet-name "$VNET_NAME" \
-    --name "$SUBNET_NAME" >/dev/null 2>&1; then
-    remaining+=("subnet $VNET_NAME/$SUBNET_NAME")
-  fi
-  if [[ "$CREATED_VNET" == true ]] && az network vnet show --resource-group "$RESOURCE_GROUP" --name "$VNET_NAME" >/dev/null 2>&1; then
-    remaining+=("VNet $VNET_NAME")
+    rollback_tagged "$VNET_NAME" network vnet || remaining+=("VNet $VNET_NAME")
   fi
 
   if ((${#remaining[@]} > 0)); then
-    printf 'Warning: rollback could not remove: %s\n' "${remaining[*]}" >&2
+    printf 'Warning: rollback could not confirm removal of: %s\n' "${remaining[*]}" >&2
   else
     printf 'Rollback finished. Pre-existing resource groups, VNets, and subnets were not removed.\n' >&2
   fi
@@ -136,22 +154,10 @@ abort_deployment() {
   exit "$exit_code"
 }
 
-trap cleanup EXIT
-trap 'abort_deployment $?' ERR
-trap 'abort_deployment 130' INT TERM
-
 fail() {
   printf 'Error: %s\n' "$*" >&2
   abort_deployment 1
 }
-
-if [[ -r /dev/tty ]]; then
-  INPUT_DEVICE=/dev/tty
-elif [[ -t 0 ]]; then
-  INPUT_DEVICE=/dev/stdin
-else
-  fail "Interactive input is required. Run this script from a terminal."
-fi
 
 prompt_value() {
   local label=$1
@@ -1239,6 +1245,19 @@ REMOTE_SCRIPT
   fi
 }
 
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
+trap cleanup EXIT
+trap 'abort_deployment $?' ERR
+trap 'abort_deployment 130' INT TERM
+
+if [[ -r /dev/tty ]]; then
+  INPUT_DEVICE=/dev/tty
+elif [[ -t 0 ]]; then
+  INPUT_DEVICE=/dev/stdin
+else
+  fail "Interactive input is required. Run this script from a terminal."
+fi
+
 [[ "$IMAGE" =~ ^[A-Za-z0-9._/@:-]+$ ]] || fail "IMAGE contains unsupported characters."
 [[ "$ROLLBACK_ON_ERROR" == true || "$ROLLBACK_ON_ERROR" == false ]] || fail "ROLLBACK_ON_ERROR must be true or false."
 
@@ -1300,36 +1319,7 @@ NIC_NAME="${VM_NAME}-nic"
 OS_DISK_NAME="${VM_NAME}-osdisk"
 
 RESOURCE_GROUP_EXISTS=$(az group exists --name "$RESOURCE_GROUP" -o tsv)
-if [[ "$RESOURCE_GROUP_EXISTS" == true ]]; then
-  if az vm show --resource-group "$RESOURCE_GROUP" --name "$VM_NAME" >/dev/null 2>&1; then
-    fail "VM already exists: $VM_NAME"
-  fi
-  if az disk show --resource-group "$RESOURCE_GROUP" --name "$OS_DISK_NAME" >/dev/null 2>&1; then
-    fail "OS disk already exists: $OS_DISK_NAME"
-  fi
-  for resource_check in \
-    "nsg:$NSG_NAME" \
-    "public-ip:$PUBLIC_IP_NAME" \
-    "nic:$NIC_NAME"; do
-    resource_type=${resource_check%%:*}
-    resource_name=${resource_check#*:}
-    if az network "$resource_type" show --resource-group "$RESOURCE_GROUP" --name "$resource_name" >/dev/null 2>&1; then
-      fail "Resource already exists: $resource_name"
-    fi
-  done
-  if [[ "$VNET_ACTION" == "create" ]] && az network vnet show \
-    --resource-group "$RESOURCE_GROUP" \
-    --name "$VNET_NAME" >/dev/null 2>&1; then
-    fail "VNet already exists: $VNET_NAME"
-  fi
-fi
-
-if [[ "$SUBNET_ACTION" == "create" ]] && az network vnet subnet show \
-  --resource-group "$VNET_RESOURCE_GROUP" \
-  --vnet-name "$VNET_NAME" \
-  --name "$SUBNET_NAME" >/dev/null 2>&1; then
-  fail "Subnet already exists: $SUBNET_NAME"
-fi
+[[ "$RESOURCE_GROUP_EXISTS" == true || "$RESOURCE_GROUP_EXISTS" == false ]] || fail "Cannot determine resource group state."
 
 printf '\nDeployment summary\n' >&2
 printf '  Subscription:  %s (%s)\n' "$SUBSCRIPTION_NAME" "$SUBSCRIPTION_ID" >&2
@@ -1343,12 +1333,15 @@ printf '  OS disk:       %s GiB %s\n' "$DISK_SIZE_GB" "$DISK_SKU" >&2
 printf '  Authentication:%s\n' " $VM_AUTHENTICATION_DESCRIPTION" >&2
 printf '  Public ports:  TCP 80, 443; TCP 22 from %s\n' "$SSH_SOURCE_CIDR" >&2
 printf '  Container image: %s\n' "$IMAGE" >&2
-printf '  Rollback:      remove new VM/network resources; retain the resource group\n' >&2
+printf '  Rollback:      %s (verified new resources only; retain the resource group)\n' "$ROLLBACK_ON_ERROR" >&2
 printf '  DNS/routes:    not configured by this script\n' >&2
 
 confirm "Create these Azure resources" || fail "Deployment cancelled."
 
 prepare_vm_authentication
+DEPLOYMENT_RUN=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+[[ "$DEPLOYMENT_RUN" =~ ^[0-9a-f]{32}$ ]] || fail "Cannot generate deployment identifier."
+DEPLOYMENT_TAGS=(application=caddy-reverse-proxy deployment=vm "gatewayRun=$DEPLOYMENT_RUN")
 DEPLOYMENT_STARTED=true
 if [[ "$RESOURCE_GROUP_EXISTS" == true ]]; then
   printf '\nUsing existing resource group %s.\n' "$RESOURCE_GROUP" >&2
@@ -1359,16 +1352,17 @@ fi
 
 if [[ "$VNET_ACTION" == "create" ]]; then
   printf 'Creating VNet and subnet...\n' >&2
-  CREATED_VNET=true
+  require_absent "$VNET_NAME" network vnet list --resource-group "$RESOURCE_GROUP"
   az network vnet create \
     --resource-group "$RESOURCE_GROUP" \
     --location "$LOCATION" \
     --name "$VNET_NAME" \
-    --tags application=caddy-reverse-proxy deployment=vm \
+    --tags "${DEPLOYMENT_TAGS[@]}" \
     --address-prefixes "$VNET_PREFIX" \
     --subnet-name "$SUBNET_NAME" \
     --subnet-prefixes "$SUBNET_PREFIX" \
     --output none
+  CREATED_VNET=true
   SUBNET_ID=$(az network vnet subnet show \
     --resource-group "$RESOURCE_GROUP" \
     --vnet-name "$VNET_NAME" \
@@ -1376,13 +1370,14 @@ if [[ "$VNET_ACTION" == "create" ]]; then
     --query id -o tsv)
 elif [[ "$SUBNET_ACTION" == "create" ]]; then
   printf 'Creating subnet in existing VNet...\n' >&2
-  CREATED_SUBNET=true
-  az network vnet subnet create \
+  require_absent "$SUBNET_NAME" network vnet subnet list --resource-group "$VNET_RESOURCE_GROUP" --vnet-name "$VNET_NAME"
+  SUBNET_CREATED_ETAG=$(az network vnet subnet create \
     --resource-group "$VNET_RESOURCE_GROUP" \
     --vnet-name "$VNET_NAME" \
     --name "$SUBNET_NAME" \
     --address-prefixes "$SUBNET_PREFIX" \
-    --output none
+    --query etag -o tsv)
+  CREATED_SUBNET=true
   SUBNET_ID=$(az network vnet subnet show \
     --resource-group "$VNET_RESOURCE_GROUP" \
     --vnet-name "$VNET_NAME" \
@@ -1391,13 +1386,14 @@ elif [[ "$SUBNET_ACTION" == "create" ]]; then
 fi
 
 printf 'Creating NSG, static public IP, and NIC...\n' >&2
-MANAGED_NSG=true
+require_absent "$NSG_NAME" network nsg list --resource-group "$RESOURCE_GROUP"
 az network nsg create \
   --resource-group "$RESOURCE_GROUP" \
   --location "$LOCATION" \
   --name "$NSG_NAME" \
-  --tags application=caddy-reverse-proxy deployment=vm \
+  --tags "${DEPLOYMENT_TAGS[@]}" \
   --output none
+MANAGED_NSG=true
 NSG_ID=$(az network nsg show \
   --resource-group "$RESOURCE_GROUP" \
   --name "$NSG_NAME" \
@@ -1427,7 +1423,7 @@ az network nsg rule create \
   --destination-port-ranges 22 \
   --output none
 
-MANAGED_PUBLIC_IP=true
+require_absent "$PUBLIC_IP_NAME" network public-ip list --resource-group "$RESOURCE_GROUP"
 az network public-ip create \
   --resource-group "$RESOURCE_GROUP" \
   --location "$LOCATION" \
@@ -1435,14 +1431,15 @@ az network public-ip create \
   --sku Standard \
   --allocation-method Static \
   --version IPv4 \
-  --tags application=caddy-reverse-proxy deployment=vm \
+  --tags "${DEPLOYMENT_TAGS[@]}" \
   --output none
+MANAGED_PUBLIC_IP=true
 PUBLIC_IP_ID=$(az network public-ip show \
   --resource-group "$RESOURCE_GROUP" \
   --name "$PUBLIC_IP_NAME" \
   --query id -o tsv)
 
-MANAGED_NIC=true
+require_absent "$NIC_NAME" network nic list --resource-group "$RESOURCE_GROUP"
 az network nic create \
   --resource-group "$RESOURCE_GROUP" \
   --location "$LOCATION" \
@@ -1450,8 +1447,9 @@ az network nic create \
   --subnet "$SUBNET_ID" \
   --network-security-group "$NSG_ID" \
   --public-ip-address "$PUBLIC_IP_ID" \
-  --tags application=caddy-reverse-proxy deployment=vm \
+  --tags "${DEPLOYMENT_TAGS[@]}" \
   --output none
+MANAGED_NIC=true
 NIC_ID=$(az network nic show \
   --resource-group "$RESOURCE_GROUP" \
   --name "$NIC_NAME" \
@@ -1462,7 +1460,8 @@ TEMP_FILES+=("$CLOUD_INIT_FILE")
 write_cloud_init "$CLOUD_INIT_FILE"
 
 printf 'Creating VM and installing the gateway through cloud-init...\n' >&2
-VM_CREATE_ATTEMPTED=true
+require_absent "$VM_NAME" vm list --resource-group "$RESOURCE_GROUP"
+require_absent "$OS_DISK_NAME" disk list --resource-group "$RESOURCE_GROUP"
 az vm create \
   --resource-group "$RESOURCE_GROUP" \
   --location "$LOCATION" \
@@ -1478,8 +1477,9 @@ az vm create \
   --storage-sku "$DISK_SKU" \
   --os-disk-delete-option Delete \
   --custom-data "$CLOUD_INIT_FILE" \
-  --tags application=caddy-reverse-proxy deployment=vm \
+  --tags "${DEPLOYMENT_TAGS[@]}" \
   --output none
+VM_CREATED=true
 
 wait_for_gateway
 

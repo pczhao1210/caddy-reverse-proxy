@@ -294,6 +294,7 @@ type ReconcileResult struct {
 	Profile            string              `json:"profile"`
 	ExplicitRoutes     int                 `json:"explicitRoutes"`
 	DiscoveredRoutes   int                 `json:"discoveredRoutes"`
+	DiscoveryWarning   string              `json:"discoveryWarning,omitempty"`
 	AppliedRoutes      int                 `json:"appliedRoutes"`
 	HealthChecks       int                 `json:"healthChecks"`
 	UnhealthyRoutes    int                 `json:"unhealthyRoutes"`

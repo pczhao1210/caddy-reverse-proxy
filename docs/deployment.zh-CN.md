@@ -118,7 +118,7 @@ Azure Run Command 会先等待 cloud-init 完成，再给网关最多 5 分钟�
 
 `Standard_B1s` 的内存和 CPU 基线性能均只有 `Standard_B1ms` 的一半。极低流量时可以运行当前预构建网关，但给 Ubuntu、Docker、证书操作、流量突发和路由增长留下的余量很小。应监控可用内存、OOM、CPU credits 和响应延迟；网关面向公网或预期增长时使用 `Standard_B1ms`。
 
-部署确认并开始后，任何错误默认触发回滚。脚本会删除并复查本次创建的 VM、系统盘、NIC、公网 IP、NSG，以及本次创建的 VNet 或子网；资源组和所有原有网络均会保留。只有需要保留失败资源进行诊断时才应在调用前设置 `ROLLBACK_ON_ERROR=false`，这些资源可能继续产生 Azure 费用。
+确认后，脚本须成功列出资源并确认名称可用才会创建。请串行执行同名部署：列表检查不是 Azure 的条件创建。默认回滚会先核对本次创建资源的 `gatewayRun` 标签；由删除 VM 操作处理系统盘；已有 VNet 中新建的子网必须仍具有创建时的 ETag。资源组会保留。部分创建、已变化或无法确认归属的资源（包括磁盘和子网）需要人工检查，可能继续产生费用。可设置 `ROLLBACK_ON_ERROR=false` 保留资源用于诊断。
 
 `/data` bind mount 可跨容器重建和 VM 重启持久化，但实际位于 VM 系统盘。VM 的系统盘删除选项为 `Delete`；删除 VM 前应备份 `/var/lib/caddy-reverse-proxy` 或创建磁盘快照。
 
@@ -156,7 +156,7 @@ make container-deploy
 
 Docker daemon 已运行但当前用户无权访问 `/var/run/docker.sock` 时，脚本会说明 `docker` 组具有等同 root 的主机权限，并在确认后把当前用户加入该组，再尝试通过临时组会话继续本次部署。如果系统没有 `sg` 或临时组会话失败，脚本会停止并要求注销、重新登录后再次运行。原终端中的后续 Docker 命令同样可能要在重新登录后才能使用。
 
-默认同机 launcher 会启用 Docker 发现并挂载 `/var/run/docker.sock`。该 socket 的访问权限应视为主机级权限；不接受直接 socket 访问时，应改用 socket-proxy Compose 部署。
+默认同机 launcher 会启用 Docker 发现并挂载 `/var/run/docker.sock`。该 socket 的访问权限应视为主机级权限；不接受直接 socket 访问时，应改用 socket-proxy Compose 部署。启动、停止和恢复操作均拒绝移除没有 launcher 的 `io.caddy-reverse-proxy.managed=true` 标签的同名容器。
 
 ### 拓扑
 

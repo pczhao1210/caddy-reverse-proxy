@@ -118,7 +118,7 @@ The default container image is `pczhao1210/caddy-reverse-proxy:latest`, so each 
 
 `Standard_B1s` has half the memory and half the baseline CPU performance of `Standard_B1ms`. It can run this prebuilt gateway at very low traffic, but leaves little headroom for Ubuntu, Docker, certificate operations, traffic spikes, or route growth. Monitor available memory, OOM events, CPU credits, and response latency; use `Standard_B1ms` when the gateway is internet-facing or expected to grow.
 
-After a confirmed deployment starts, any error triggers rollback by default. The script removes and then checks the VM, OS disk, NIC, public IP, NSG, and any VNet or subnet created by that run. It retains the resource group and all pre-existing networks. Set `ROLLBACK_ON_ERROR=false` before invocation only when failed resources must remain available for diagnosis; they can continue to incur Azure charges.
+After confirmation the script requires successful resource listings before creation. Serialize deployments using the same names: listing is not an Azure create-only condition. By default rollback checks the run's `gatewayRun` tag before removing newly created resources. VM deletion handles its OS disk; a subnet in an existing VNet must still have the ETag returned by creation. The resource group is retained. Check any partially created, changed or unverified resources manually, including disks and subnets. They can continue to incur Azure charges. Set `ROLLBACK_ON_ERROR=false` to retain resources for diagnosis.
 
 The `/data` bind mount is durable across container replacement and VM restart, but it is stored on the VM OS disk. The VM is created with its OS disk delete option set to `Delete`; back up `/var/lib/caddy-reverse-proxy` or snapshot the disk before deleting the VM.
 
@@ -156,7 +156,7 @@ Inside a checkout, this mode delegates to the existing `start.sh`. Otherwise it 
 
 If the Docker daemon is running but the current user cannot access `/var/run/docker.sock`, the script explains that the `docker` group grants root-equivalent host access. After confirmation, it adds the user to that group and tries to continue this deployment in a temporary group session. If `sg` is unavailable or that session fails, the script stops and asks the user to sign out, sign back in, and rerun it. Later Docker commands in the original terminal may require the same sign-in refresh.
 
-The default co-located launcher enables Docker discovery and mounts `/var/run/docker.sock`. Treat access to that socket as host-level privilege. Use the socket-proxy Compose deployment when direct socket access is not acceptable.
+The default co-located launcher enables Docker discovery and mounts `/var/run/docker.sock`. Treat access to that socket as host-level privilege. Use the socket-proxy Compose deployment when direct socket access is not acceptable. Start, stop and restore refuse to remove a same-named container without the launcher's `io.caddy-reverse-proxy.managed=true` label.
 
 ### Topology
 

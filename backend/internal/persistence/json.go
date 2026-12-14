@@ -1,8 +1,11 @@
 package persistence
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -17,13 +20,52 @@ func WriteJSON(path string, value any, directoryMode os.FileMode) error {
 	if err := os.MkdirAll(directory, directoryMode); err != nil {
 		return err
 	}
-	temporary, err := os.CreateTemp(directory, "."+filepath.Base(path)+".tmp-*")
+	handle, err := os.Open(directory)
+	if err != nil {
+		return err
+	}
+	defer handle.Close()
+	return replaceAndSync(path, append(data, '\n'), func() error { return syncDirectory(handle) })
+}
+
+func replaceAndSync(path string, data []byte, syncDir func() error) error {
+	// Keep the previous inode available without creating a second named copy
+	// of potentially sensitive state or reading it on every successful save.
+	previous, err := os.Open(path)
+	if err == nil {
+		defer previous.Close()
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := replace(path, bytes.NewReader(data)); err != nil {
+		return err
+	}
+	if err := syncDir(); err != nil {
+		var restoreErr error
+		if previous == nil {
+			restoreErr = os.Remove(path)
+		} else {
+			restoreErr = replace(path, previous)
+		}
+		if restoreErr == nil {
+			restoreErr = syncDir()
+		}
+		if restoreErr != nil {
+			return fmt.Errorf("sync %s after replacement: %w; previous disk state unconfirmed, manual recovery required: %w", path, err, restoreErr)
+		}
+		return fmt.Errorf("sync %s after replacement (previous state restored): %w", path, err)
+	}
+	return nil
+}
+
+func replace(path string, data io.Reader) error {
+	temporary, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(temporary.Name())
 	defer temporary.Close()
-	if _, err := temporary.Write(append(data, '\n')); err != nil {
+	if _, err := io.Copy(temporary, data); err != nil {
 		return err
 	}
 	if err := temporary.Sync(); err != nil {
@@ -32,20 +74,12 @@ func WriteJSON(path string, value any, directoryMode os.FileMode) error {
 	if err := temporary.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(temporary.Name(), path); err != nil {
-		return err
-	}
-	return syncDirectory(directory)
+	return os.Rename(temporary.Name(), path)
 }
 
 // syncDirectory makes the rename durable across a crash. Platforms or
 // filesystems that cannot sync directories report EINVAL and are tolerated.
-func syncDirectory(directory string) error {
-	handle, err := os.Open(directory)
-	if err != nil {
-		return err
-	}
-	defer handle.Close()
+func syncDirectory(handle *os.File) error {
 	if err := handle.Sync(); err != nil && !errors.Is(err, syscall.EINVAL) && !errors.Is(err, os.ErrInvalid) {
 		return err
 	}

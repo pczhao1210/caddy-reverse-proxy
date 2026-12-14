@@ -131,8 +131,9 @@ for (const mode of ['valid', 'tampered-binary', 'wrong-architecture', 'wrong-pro
         cwd: root,
         encoding: 'utf8',
         env: {
-          ...process.env, PATH: bin + ':' + process.env.PATH, FIXTURES: fixtures, LOG: log,
+          ...process.env, TMPDIR: root, PATH: bin + ':' + process.env.PATH, FIXTURES: fixtures, LOG: log,
           MODE: ambientModes.includes(mode) ? 'remaining-vulnerability' : mode,
+          GITHUB_ACTIONS: mode === 'dependency-vulnerability' ? 'false' : 'true',
           TRIVY_CACHE_DIR: join(root, 'cache with spaces'), TRIVY_DB_REPOSITORY: 'fixture.invalid/trivy-db:2',
           TRIVY_JAVA_DB_REPOSITORY: 'fixture.invalid/trivy-java-db:1',
           TRIVY_USERNAME: 'fixture-user', TRIVY_PASSWORD: 'fixture-password', TRIVY_REGISTRY_TOKEN: 'fixture-token',
@@ -140,9 +141,14 @@ for (const mode of ['valid', 'tampered-binary', 'wrong-architecture', 'wrong-pro
         }
       });
       assert.equal(result.status, mode === 'valid' ? 0 : 1, result.stdout + result.stderr);
-      if (mode === 'dependency-vulnerability') assert.match(result.stderr, /dependencies: policy-blocked/);
-      if (mode === 'remaining-vulnerability') assert.match(result.stderr, /final-image: policy-blocked/);
-      if (mode === 'raw-scan-failure') assert.match(result.stderr, /raw-image: tool-error/);
+      if (mode === 'dependency-vulnerability') {
+        assert.match(result.stderr, /dependencies: policy-blocked/);
+        assert.match(result.stderr, /did not meet release policy/);
+        assert.doesNotMatch(result.stderr, /::error/);
+      }
+      if (mode === 'remaining-vulnerability') assert.match(result.stderr, /::error title=Trivy final-image \(policy-blocked\)::.*Exit 42/);
+      if (mode === 'raw-scan-failure') assert.match(result.stderr, /::error title=Trivy raw-image \(tool-error\)::.*Exit 1/);
+      if (mode === 'valid') assert.doesNotMatch(result.stderr, /::error/);
       const calls = readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse);
       const create = calls.find(call => call[0] === 'docker' && call[1] === 'create');
       assert.equal(create[create.indexOf('--platform') + 1], 'linux/amd64');

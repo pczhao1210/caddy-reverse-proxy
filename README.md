@@ -65,6 +65,8 @@ Other lifecycle commands accept either form, such as `build` or `--build`:
 
 `build` and `push` run on [GitHub Actions](.github/workflows/gateway-image.yml). By default, success means **dispatched**, not **completed**. Use `./start.sh build --follow` or `./start.sh push -f` (`follow` also works) to see the run URL, watch job progress and return a nonzero status on failure. Ctrl+C stops watching, not the workflow.
 
+On failure, follow mode shows failed-step links and available per-architecture check results. Use `./start.sh ci-logs RUN_ID` to read the same summary later without starting a build or publishing an image.
+
 Run from a clean, pushed branch with Git and an authenticated GitHub CLI (`gh`); no local Docker, Buildx or ARM emulator is needed. `build` scans and starts both images on native AMD64 and ARM64 runners, then keeps downloadable images for three days without publishing. `push` independently runs the checks from the default branch and promotes one multi-platform Docker Hub `latest` only after both pass. For first-time Docker Hub secret setup and downloads see [multi-architecture publishing](docs/operations.md#multi-architecture-publishing). Use `make docker-build` if you specifically need a local single-platform build.
 
 Set `IMAGE` or `PUSH_IMAGE` to select another repository; `start.sh` always replaces any supplied tag or digest with `latest`. `stop` preserves the data directory. `restore` removes only the managed container, the selected image, and the guarded project directory below `~/docker_files`; it does not modify `.env` or Git files. Run `./start.sh help` for port, image repository, network, and path overrides.

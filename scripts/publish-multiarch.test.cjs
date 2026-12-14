@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
-const { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } = require('node:fs');
+const { mkdtempSync, writeFileSync, readFileSync, readdirSync, statSync, existsSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 const { test } = require('node:test');
@@ -119,6 +119,7 @@ const trivyStub = `#!/usr/bin/env node
 const fs = require('node:fs');
 const args = process.argv.slice(2);
 fs.appendFileSync(process.env.FIXTURE_DIR+'/commands',JSON.stringify(['trivy',...args])+'\\n');
+console.error('fixture diagnostic: ' + args[0]);
 const report = {Results:[
   {Type:'gobinary',Target:'usr/bin/caddy'},{Type:'gobinary',Target:'usr/local/bin/platform'}
 ],Metadata:{fixture:'not-for-summary'}};
@@ -142,19 +143,36 @@ function run(scenario, command = ['sh', join(__dirname, 'publish-multiarch.sh'),
 const args = process.argv.slice(2);
 require('node:fs').appendFileSync(process.env.FIXTURE_DIR+'/commands', JSON.stringify(['gh',...args])+'\\n');
 const scenario = process.env.SCENARIO;
+const query = response => require('node:child_process').execFileSync('jq', ['-r',args[args.indexOf('--jq')+1]], {
+  input:JSON.stringify(response), stdio:['pipe','inherit','inherit']
+});
 if (args[0] === 'api' && args.includes('${dispatchEndpoint}')) {
   if (scenario === 'dispatch-failure') { console.error('dispatch rejected'); process.exit(1); }
   if (scenario === 'missing-run-id') process.exit(0);
   const id = Number(process.env.FIXTURE_RUN_ID || 19753168420);
   const response = {workflow_run_id:scenario === 'invalid-run-id' ? 'not-an-id' : id, html_url:'https://github.com/example/gateway/actions/runs/'+id};
-  require('node:child_process').execFileSync('jq', ['-r',args[args.indexOf('--jq')+1]], {
-    input:JSON.stringify(response), stdio:['pipe','inherit','inherit']
-  });
+  query(response);
+} else if (args[0] === 'api' && args[1].endsWith('/logs')) {
+  if (scenario === 'logs-unavailable') process.exit(1);
+  console.log('not-for-summary');
+  console.log('2026-12-14T13:46:20.12Z Trivy raw-image: completed (exit 0, 6s)');
+  console.log('2026-12-14T13:46:20.34Z Trivy final-image: policy-blocked (exit 42, 1s)\\r');
+  console.log('2026-12-14T13:46:20.56Z Trivy final-image: policy-blocked (exit 42, 1s) not-for-summary');
 } else if (args[0] === 'api') console.log(scenario === 'unpushed' ? '8'.repeat(40) : '${revision}');
 if (args[0] === 'workflow' && scenario === 'dispatch-failure') process.exit(1);
 if (args[0] === 'run' && args[1] === 'watch') {
   console.log('native (arm64): in_progress');
   if (scenario === 'watch-failure') process.exit(7);
+  if (scenario === 'workflow-failure' || scenario === 'logs-unavailable') process.exit(1);
+}
+if (args[0] === 'run' && args[1] === 'view') {
+  const url = 'https://github.com/example/gateway/actions/runs/'+args[2];
+  query({workflowName:'Gateway image',headSha:'${revision}',url,status:'completed',conclusion:'failure',jobs:[
+    {databaseId:10,name:'prepare',conclusion:'success'},
+    {databaseId:11,name:'native (amd64, ubuntu-24.04)',url:url+'/job/11',conclusion:'failure',
+      steps:[{name:'Checkout',number:1,conclusion:'success'},{name:'Verify image',number:6,conclusion:'failure'}]},
+    {databaseId:12,name:'native (arm64, ubuntu-24.04-arm)',conclusion:'success'}
+  ]});
 }
 `, {mode:0o755});
     writeFileSync(join(directory, 'git'), `#!/bin/sh
@@ -170,7 +188,7 @@ esac
     const result = spawnSync(command[0], command.slice(1), {
       cwd: root,
       encoding: 'utf8',
-      env: { ...process.env, PATH: directory + ':' + process.env.PATH, FIXTURE_DIR: directory, SCENARIO: scenario, MULTIARCH_BUILDER: 'fixture-builder', IMAGE: 'example/gateway:latest', PUSH_IMAGE: '', ...overrides }
+      env: { ...process.env, TMPDIR: directory, PATH: directory + ':' + process.env.PATH, FIXTURE_DIR: directory, SCENARIO: scenario, MULTIARCH_BUILDER: 'fixture-builder', IMAGE: 'example/gateway:latest', PUSH_IMAGE: '', ...overrides }
     });
     const log = join(directory, 'commands');
     const commands = existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
@@ -181,6 +199,32 @@ esac
 }
 
 const promotions = result => result.commands.filter(command => command.slice(0, 4).join(' ') === 'docker buildx imagetools create');
+
+test('local Trivy logs survive publisher cleanup only for failed checks', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'gateway logs-'));
+  t.after(() => rmSync(dir, {recursive:true,force:true}));
+  const env = { TMPDIR: dir, GITHUB_ACTIONS: 'false', GATEWAY_CI_REPORT: '' };
+  for (const [scenario, expected] of [['scan-vulnerability', 'policy-blocked (exit 42'], ['scan-tool-error', 'tool-error (exit 1']]) {
+    const result = run(scenario, undefined, env);
+    assert.equal(result.status, 1, result.stderr);
+    const path = result.stderr.match(/Local Trivy logs retained for .* \(linux\/amd64\): (.+)/)?.[1];
+    assert.ok(path?.startsWith(join(dir, 'gateway-trivy.')), result.stderr);
+    assert.equal(statSync(path).mode & 0o077, 0);
+    assert.deepEqual(readdirSync(path).sort(), ['dependencies.log', 'final-image.log', 'raw-image.log']);
+    assert.match(readFileSync(join(path, 'dependencies.log'), 'utf8'), /fixture diagnostic: sbom/);
+    const log = readFileSync(join(path, 'final-image.log'), 'utf8');
+    assert.ok(log.includes(expected), log);
+    assert.ok(result.stderr.includes(log), result.stderr);
+    assert.doesNotMatch(log, /not-for-summary/);
+  }
+  const retained = readdirSync(dir).sort();
+  assert.equal(retained.length, 2);
+  const success = run('success', undefined, env);
+  assert.equal(success.status, 0, success.stderr);
+  assert.match(success.stderr, /Trivy final-image: completed/);
+  assert.doesNotMatch(success.stderr, /logs retained/);
+  assert.deepEqual(readdirSync(dir).sort(), retained);
+});
 
 test('ambient ignore-unfixed cannot bypass the publishing vulnerability gate', () => {
   const result = run('scan-vulnerability', undefined, { TRIVY_IGNORE_UNFIXED: 'true', TRIVY_SEVERITY: 'CRITICAL' });
@@ -310,6 +354,42 @@ test('follow passes through the watch exit status and leaves a way to resume the
   assert.match(result.stdout, /gh run watch 19753168420 --exit-status/);
   assert.equal(result.commands.filter(command => command.includes(dispatchEndpoint)).length, 1);
   assert(!result.commands.some(command => command[1] === 'workflow'));
+  assert(!result.commands.some(command => command[2] === 'view'));
+});
+
+test('failed follow prints only the failed job’s stage markers and preserves the failure', () => {
+  const result = run('workflow-failure', ['sh', join(root, 'start.sh'), 'build', 'follow']);
+  assert.equal(result.status, 1);
+  assert.equal(result.commands.filter(command => command.includes(dispatchEndpoint)).length, 1);
+  assert.equal(result.commands.find(command => command[2] === 'view')[3], '19753168420');
+  assert.deepEqual(result.commands.filter(command => command.at(-1).endsWith('/logs')), [
+    ['gh', 'api', 'repos/{owner}/{repo}/actions/jobs/11/logs']
+  ]);
+  assert.match(result.stderr, /native \(amd64, ubuntu-24\.04\): Verify image/);
+  assert.match(result.stderr, /19753168420\/job\/11#step:6:1/);
+  assert.match(result.stderr, /13:46:20 UTC\s+Trivy final-image\s+policy-blocked\s+exit 42\s+1s/);
+  assert.doesNotMatch(result.stderr + result.stdout, /not-for-summary/);
+});
+
+test('ci-logs reads an existing run without requiring a clean tree or dispatching anything', () => {
+  const result = run('dirty', ['sh', join(root, 'start.sh'), 'ci-logs', '1234']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /run 1234 \(4444444\): failure/);
+  assert.match(result.stdout, /raw-image\s+completed\s+exit 0\s+6s/);
+  assert.deepEqual(result.commands.map(c => c.slice(0, 3)), [
+    ['gh', 'run', 'view'], ['gh', 'api', 'repos/{owner}/{repo}/actions/jobs/11/logs']
+  ]);
+  const invalid = run('dirty', ['sh', join(root, 'start.sh'), 'ci-logs', '--latest']);
+  assert.notEqual(invalid.status, 0);
+  assert.deepEqual(invalid.commands, []);
+});
+
+test('unavailable logs do not hide the failed step or change the watch result', () => {
+  const result = run('logs-unavailable', ['sh', join(root, 'start.sh'), 'push', '-f']);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Verify image/);
+  assert.match(result.stderr, /No verification markers available/);
+  assert.doesNotMatch(result.stderr, /policy-blocked/);
 });
 
 test('follow never guesses a run or redispatches after a rejection or an unusable run ID', () => {
@@ -348,6 +428,7 @@ test('failed native verification keeps only a safe summary, never an export or r
       RUNNER_ARCH: arch, GATEWAY_CI_REPORT: report
     });
     assert.notEqual(result.status, 0);
+    assert.doesNotMatch(result.stderr, /Local Trivy logs retained/);
     const summary = readFileSync(report, 'utf8');
     assert.match(summary, /Image ID: `sha256:[a-f0-9]{64}`/);
     assert.match(summary, /\| dependencies \| completed \| 0 \|/);

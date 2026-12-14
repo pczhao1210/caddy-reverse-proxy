@@ -18,6 +18,7 @@ done
 mkdir -p -- "$output"
 output=$(CDPATH='' cd -- "$output" && pwd)
 container=
+log_dir=
 cleanup() {
   status=$?
   trap - EXIT HUP INT TERM
@@ -25,6 +26,15 @@ cleanup() {
     docker rm -v "$container" >/dev/null || status=1
   fi
   rm -f "$output/caddy" "$output/platform" || status=1
+  if [ -n "$log_dir" ]; then
+    if [ "$status" -eq 0 ]; then
+      rm -f "$log_dir/raw-image.log" "$log_dir/dependencies.log" "$log_dir/final-image.log" &&
+        rmdir "$log_dir" || status=1
+    fi
+    if [ "$status" -ne 0 ]; then
+      printf 'Local Trivy logs retained for %s (linux/%s): %s\n' "$id" "$architecture" "$log_dir" >&2
+    fi
+  fi
   exit "$status"
 }
 trap cleanup EXIT
@@ -45,6 +55,11 @@ scan_with_policy() (
   stage=$1
   scan_command=$2
   shift 2
+  if [ -n "$log_dir" ]; then
+    # Replay stderr after each stage without letting a tee pipeline mask its exit status.
+    exec 3>&2 2>"$log_dir/$stage.log"
+    trap 'cat "$log_dir/$stage.log" >&3' EXIT
+  fi
   started=$(date +%s)
   code=0
   trivy "$scan_command" --config "" --ignorefile "" --ignore-unfixed=false \
@@ -59,7 +74,17 @@ scan_with_policy() (
   if [ -n "${GATEWAY_CI_REPORT:-}" ]; then
     printf '| %s | %s | %s | %ss |\n' "$stage" "$result" "$code" "$elapsed" >> "$GATEWAY_CI_REPORT"
   fi
-  [ "$code" -eq 0 ]
+  [ "$code" -ne 0 ] || exit 0
+  case "$result" in
+    policy-blocked) reason='The check completed, but the candidate did not meet release policy.' ;;
+    tool-error) reason='The check could not complete. Review the tool error in this job.' ;;
+  esac
+  if [ "${GITHUB_ACTIONS:-}" = true ]; then
+    printf '::error title=Trivy %s (%s)::%s Exit %s after %ss.\n' "$stage" "$result" "$reason" "$code" "$elapsed" >&2
+  else
+    printf '%s\n' "$reason" >&2
+  fi
+  exit 1
 )
 
 id=$(docker image inspect "$image" --format '{{.Id}}')
@@ -111,6 +136,9 @@ jq '{
 
 jq -n --arg image "$image" --arg id "$id" --arg architecture "$architecture" \
   '{image: $image, imageID: $id, architecture: $architecture}' > "$output/image.json"
+if [ "${GITHUB_ACTIONS:-}" != true ] && [ -z "${GATEWAY_CI_REPORT:-}" ]; then
+  log_dir=$(mktemp -d -- "${TMPDIR:-/tmp}/gateway-trivy.XXXXXXXX")
+fi
 scan_with_policy raw-image image --image-src docker --scanners vuln --format json --output "$output/raw.json" "$id"
 jq -e '
   ([.Results[] | select(.Type == "gobinary") | .Target | ltrimstr("/")] | sort) ==

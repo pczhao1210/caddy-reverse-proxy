@@ -38,17 +38,19 @@ fi
 usage() {
   cat <<EOF
 Usage: ./start.sh <command> [--follow|-f|follow]
+       ./start.sh ci-logs RUN_ID
 
 Commands:
   build, --build      Dispatch a GitHub Actions build and check of AMD64 + ARM64 (no push)
   push, --push        Dispatch a verified AMD64 + ARM64 Docker Hub release on GitHub Actions
+  ci-logs, --ci-logs  Show an existing image run's failed steps and check results (no dispatch)
   start, --start      Start one gateway container and wait for readiness
   stop, --stop        Stop the gateway container and preserve data
   restore, --restore  Remove the container, persisted data directory, and image
   help, --help        Show this help
 
 Build/push option:
-  --follow, -f, follow  Show the run URL and watch its progress until completion
+  --follow, -f, follow  Watch the run and show a verification summary on failure
 
 Environment:
   IMAGE             Gateway repository (tag is always latest)
@@ -87,6 +89,50 @@ build_image() {
     --build-arg "GATEWAY_BUILD_COMMIT=$(git -C "$ROOT_DIR" rev-parse --verify HEAD 2>/dev/null || printf unknown)" "$ROOT_DIR"
 }
 
+image_run_summary() (
+  run_id=$1
+  case "$run_id" in
+    ''|0*|*[!0-9]*) fail "Expected a positive numeric GitHub Actions run ID." ;;
+  esac
+  command -v gh >/dev/null 2>&1 || fail "Install GitHub CLI (gh) and sign in with Actions read access."
+  cd "$ROOT_DIR"
+  details=$(gh run view "$run_id" --json workflowName,headSha,status,conclusion,url,jobs --jq '
+    select(.workflowName == "Gateway image") |
+    ([.headSha[:7], (if .status == "completed" then .conclusion else .status end), .url] | @tsv),
+    (.jobs[] | select(.conclusion == "failure") |
+      (.steps | map(select(.conclusion == "failure")) | .[0]) as $step |
+      [.databaseId, .name, ($step.name // "step unavailable"),
+       (.url + (if $step.number then "#step:\($step.number):1" else "" end))] | @tsv)
+  ') || fail "Cannot read GitHub Actions run $run_id."
+  [ -n "$details" ] || fail "Run $run_id is not a Gateway image workflow."
+  {
+    read -r revision state url
+    printf 'Gateway image run %s (%s): %s\n%s\n' "$run_id" "$revision" "$state" "$url"
+    while IFS="$(printf '\t')" read -r job_id job_name step link; do
+      printf '\n%s: %s\n  %s\n' "$job_name" "$step" "$link"
+      case "$job_name" in
+        'native ('*) ;;
+        *) continue ;;
+      esac
+      # Job logs can contain arbitrary command output. Only display the fixed
+      # stage markers emitted by scan-image.sh, never the raw failed step.
+      if ! gh api "repos/{owner}/{repo}/actions/jobs/$job_id/logs" </dev/null | LC_ALL=C awk '
+        { sub(/\r$/, "") }
+        /^[0-9-]+T[0-9:.]+Z Trivy (raw-image|dependencies|final-image): (completed|policy-blocked|tool-error) \(exit [0-9]+, [0-9]+s\)$/ {
+          sub(/:$/, "", $3); sub(/,$/, "", $6); sub(/\)$/, "", $7)
+          printf "  %s UTC  Trivy %-14s %-15s exit %-3s %s\n", substr($1, 12, 8), $3, $4, $6, ($7 == "0s" ? "<1s" : $7)
+          seen = 1
+        }
+        END { if (!seen) exit 1 }
+      '; then
+        printf '  No verification markers available. See the failed step above.\n' >&2
+      fi
+    done
+  } <<EOF
+$details
+EOF
+)
+
 dispatch_image() (
   mode=$1
   workflow=gateway-image.yml
@@ -123,7 +169,13 @@ EOF
   esac
   printf 'Dispatched %s for %s (%s). Run %s: %s\n' "$mode" "$revision" "$target" "$run_id" "$run_url"
   printf 'Ctrl+C stops local watching only. Resume: gh run watch %s --exit-status\n' "$run_id"
-  exec gh run watch "$run_id" --exit-status
+  gh run watch "$run_id" --exit-status || {
+    watch_status=$?
+    if [ "$watch_status" -eq 1 ]; then
+      image_run_summary "$run_id" >&2 || printf 'Run details: %s\n' "$run_url" >&2
+    fi
+    exit "$watch_status"
+  }
 )
 
 ensure_image() {
@@ -311,6 +363,12 @@ command_name=${1:-help}
 case "$command_name" in
   --*) command_name=${command_name#--} ;;
 esac
+
+if [ "$command_name" = ci-logs ]; then
+  [ "$#" -eq 2 ] || fail "Usage: ./start.sh ci-logs RUN_ID"
+  image_run_summary "$2"
+  exit 0
+fi
 
 follow=false
 if [ "$#" -gt 1 ]; then

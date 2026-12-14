@@ -146,11 +146,15 @@ make docker-push
 
 **在终端查看进度：** 两个命令后均可加 `--follow`、`-f` 或 `follow`，例如 `./start.sh build --follow`、`./start.sh push -f`。脚本打印运行链接，只追踪 GitHub 为本次派发返回的 ID，即使同一提交上有并发任务也不会跟错。工作流失败或无法继续追踪时返回非零退出码。按 Ctrl+C 只断开本地查看；用终端中打印的 `gh run watch RUN_ID --exit-status` 可重新连接，无须再次触发构建或发布。
 
+跟踪的工作流失败时，终端会列出失败任务、步骤链接和可用的 Trivy 阶段标记（UTC 时间、结果、退出码和耗时）。即使读不到日志，也会保留跟踪命令的退出码。`./start.sh ci-logs RUN_ID` 使用 `gh` 和 `awk` 按数字 ID 读取已有运行，不需要干净的工作树或 Docker。该只读命令的退出码表示能否读取运行摘要，不代表构建成功。旧运行没有阶段标记时，可查看步骤链接。新的检查失败也会在 Actions 中标注阶段和失败类型。
+
 - **Build：** 分别在原生 `ubuntu-24.04`（AMD64）、`ubuntu-24.04-arm`（ARM64）构建镜像，执行绑定证据的 Trivy 扫描与运行冒烟检查。不向镜像仓库写入，不使用 Docker Hub 密钥。验证后的两个 Docker 镜像各保留为三天的 Actions 产物。用 `gh run list --workflow gateway-image.yml` 找到运行，`gh run watch RUN_ID --exit-status` 查看结果；例如用 `gh run download RUN_ID -n gateway-build-arm64 -D image-arm64` 下载，再用 `docker load -i image-arm64/image-arm64.tar` 导入。只有导入或运行下载的镜像才需要本机 Docker。
 - **Push：** 在 GitHub **Settings → Environments** 创建 `dockerhub-release`，部署来源**仅允许默认分支**，不要放行标签或功能分支。添加环境密钥 `DOCKERHUB_USERNAME` 和 `DOCKERHUB_TOKEN`（对目标 Docker Hub 仓库有读写权限，无须删除权限）。不要把这些值放入仓库级 secrets、`image-build` 环境、`.env` 或工作流输入。`./start.sh push` 不要求先 `build`。两个原生运行器分别按摘要推送、拉取准确的运行镜像、扫描并启动，记录验证过的摘要。最终任务合并两个索引，逐一核对其子摘要和验证记录，再次检查旧目标后才按摘要晋升并复核 `latest`。晋升前失败不会改变 `latest`，不会部署网关或沿用上一次本地失败的候选。
 - 仓库必须启用 Actions 并能使用这两种运行器。如果某一架构不可用或失败，不要跳过检查。Actions 会串行执行本仓库的发布任务；还须避免其他发布器同时改同一标签。`PUSH_IMAGE` 使用 Docker Hub `namespace/repository`，`start.sh` 会将标签统一为 `latest`。
 
 **本地替代方式：** `make docker-build` 仅构建本机架构。`make docker-push` 仍供已配置好的开发机在本地发布双架构镜像，保留显式的 `IMAGE=repository:tag`。两条发布路径共享[验证和晋升逻辑](../scripts/publish-multiarch.sh)。不要对单架构镜像执行普通 `docker push ...:latest`。
+
+**本地 Trivy 日志：** `make docker-build` 不运行 Trivy。本地验证镜像时，[scan-image.sh](../scripts/scan-image.sh) 在 `TMPDIR`（默认 `/tmp`）下创建私有目录 `gateway-trivy.*`，按阶段记录标准错误输出和检查结果，每个阶段结束后回显到终端。验证成功只删除本次镜像的日志；失败时终端会打印保留目录、镜像 ID 和架构。请在本机查看 `.log` 文件，排查后删除该目录；系统清理临时文件时也可能删除它。这些日志不是 JSON 报告，不一定包含策略拒绝的具体原因。显式指定的报告输出和 Actions 诊断行为不变。
 
 发布机需要 Docker、Buildx、`jq`、`sha256sum`、Trivy（已验证 0.76.1）和支持 `--retry-all-errors` 的 `curl`。请在终端直接使用 `docker login` 登录。builder 与本机 Docker daemon 都需要能够执行两种目标架构，以便进行运行时检查。以下一次性配置适用于 Linux AMD64 开发机；binfmt 命令具有特权，会更改宿主机级执行支持，必须获得宿主机所有者许可，不应在网关 VM 上执行：
 
